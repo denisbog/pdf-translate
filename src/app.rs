@@ -1797,6 +1797,12 @@ fn draw_layout(painter: &egui::Painter, page_rect: Rect, zoom: f32, layout: &Pag
         painter.rect_filled(Rect::from_min_size(at, size), 2.0, Color32::from_white_alpha(225));
         painter.galley(at, galley, color);
     }
+    // Article separators: a full-width rule at the top of every headline-sized display line, so
+    // the blocks the reading order splits into bands are visible at a glance.
+    for y in paragraphs::article_separators(paragraphs) {
+        let y = page_rect.top() + y * zoom;
+        painter.line_segment([Pos2::new(page_rect.left(), y), Pos2::new(page_rect.right(), y)], Stroke::new(1.5, span_color.gamma_multiply(0.9)));
+    }
     // Each paragraph carries its reading-order number in its region's colour, so the run inside
     // a region is easy to follow and a paragraph that belongs to the wrong region stands out.
     for (index, paragraph) in paragraphs.iter().enumerate() {

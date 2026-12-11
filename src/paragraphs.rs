@@ -795,6 +795,16 @@ pub fn body_mask(paragraphs: &[Paragraph]) -> Vec<bool> {
     paragraphs.iter().map(Paragraph::is_body).collect()
 }
 
+/// The y positions (page view space, y down) of the display lines that separate articles:
+/// paragraphs in display type much larger than the body (headlines, pull quotes), each of which
+/// starts a new block in the reading order. For the debug overlay's separator rules.
+pub fn article_separators(paragraphs: &[Paragraph]) -> Vec<f32> {
+    let body = body_size(paragraphs);
+    let mut tops: Vec<f32> = paragraphs.iter().filter(|p| p.kind == Kind::Display && p.size > body * 1.5).map(|p| p.rect[1]).collect();
+    tops.sort_by(f32::total_cmp);
+    tops
+}
+
 /// Punctuation that closes a sentence. A paragraph ending with one of these has finished the
 /// last sentence it carries, so nothing runs on into the paragraph after it.
 const TERMINATORS: [char; 7] = ['.', '!', '?', '…', '。', '！', '？'];
@@ -1404,6 +1414,18 @@ mod tests {
         let mut page = vec![previous, indented];
         merge_split_paragraphs(&mut page, &columns, 1.3);
         assert_eq!(page.len(), 2);
+    }
+
+    #[test]
+    fn article_separators_are_the_headline_sized_display_lines() {
+        let body = "Ein langer Fliesstext, damit die Grundschrift die Seite bestimmt. ".repeat(8);
+        let mut page = vec![
+            paragraph_at(&body, [40.0, 100.0, 200.0, 300.0], 9.2),
+            paragraph_at("Zwischenüberschrift", [40.0, 320.0, 200.0, 338.0], 18.0),
+            paragraph_at("Noch ein Absatz.", [40.0, 400.0, 200.0, 430.0], 9.2),
+        ];
+        classify(&mut page);
+        assert_eq!(article_separators(&page), vec![320.0]);
     }
 
     #[test]
