@@ -86,9 +86,10 @@ Inter typeface and Lucide icons — is PdfCraft's (`crates/ui-egui/src/theme.rs`
   build. `hayro` is MIT OR Apache-2.0.
 * `MISTRAL_API_KEY` for the `vibe:` models — translation via Mistral's La Plateforme
   API (`vibe:mistral-large`, `vibe:mistral-small`). This is the default backend. The key
-  can also be entered in the app's **Menu** (shown when a `vibe:` model is selected) and
-  is then stored securely in the system secret service (Keychain / Keyring / Credential
-  Manager), never in the app's plain settings file.
+  can also be entered in the app (**Menu → Set API key…**, shown when a `vibe:` model is
+  selected) and is then persisted securely: in a `0600` file under
+  `~/.config/pdf-translate/api-key` and mirrored into the system secret service. The menu
+  shows the key's last two characters (`Saved (…xy)`) as confirmation it is recognised.
 * ONNX Runtime with the CUDA provider, for the local `qwen2.5:` models. On this machine
   the copy bundled with sherpa-onnx is used (`~/sherpa-onnx/.../lib/libonnxruntime.so`);
   it is found automatically. Override with `PDF_TRANSLATE_ORT_DIR`.

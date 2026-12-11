@@ -797,10 +797,9 @@ impl App {
             return;
         }
         ui.label(RichText::new("Mistral API key").small().color(Tokens::get(ui.ctx()).text_faint));
-        let stored = crate::vibe::load_api_key().is_some();
         let env = std::env::var_os("MISTRAL_API_KEY").is_some();
-        if stored {
-            ui.label(RichText::new("Saved in the system keyring").small().weak());
+        if let Some(tail) = crate::vibe::key_tail() {
+            ui.label(RichText::new(format!("Saved (…{tail})")).small().weak());
         } else if env {
             ui.label(RichText::new("Using MISTRAL_API_KEY from the environment").small().weak());
         } else {
@@ -819,6 +818,7 @@ impl App {
             return;
         }
         let mut open = true;
+        let mut should_close = false;
         egui::Window::new("Mistral API key")
             .open(&mut open)
             .collapsible(false)
@@ -837,8 +837,8 @@ impl App {
                     if ui.button("Save").clicked() && !self.api_key_input.trim().is_empty() {
                         match crate::vibe::store_api_key(self.api_key_input.trim()) {
                             Ok(()) => {
-                                self.api_key_status = Some("API key saved to the system keyring".to_string());
                                 self.api_key_input.clear();
+                                should_close = true;
                             }
                             Err(error) => self.api_key_status = Some(error),
                         }
@@ -850,12 +850,16 @@ impl App {
                         }
                     }
                 });
+                if let Some(tail) = crate::vibe::key_tail() {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(format!("Key recognised (…{tail})")).small().weak());
+                }
                 if let Some(status) = &self.api_key_status {
                     ui.add_space(4.0);
                     ui.label(RichText::new(status).small().weak());
                 }
             });
-        self.api_key_dialog = open;
+        self.api_key_dialog = open && !should_close;
     }
 
     fn language_button(&mut self, ui: &mut egui::Ui) {
