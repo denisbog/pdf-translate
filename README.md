@@ -76,6 +76,13 @@ Inter typeface and Lucide icons — is PdfCraft's (`crates/ui-egui/src/theme.rs`
 
 ![PDF Translate: hovering a paragraph shows its translation beside it, in the document's own type](doc/Screenshot_20261010_122823.jpeg)
 
+## Icon
+
+The application badge — a gear in a dark rounded square — is used everywhere: as the
+home button in the tab strip, as the window title-bar icon, and as the Windows
+executable icon. `assets/icon.ico` is embedded into the `.exe` by `build.rs` via
+`winres` on Windows; `assets/icon-32.png` / `assets/icon-32.rgba` are loaded in-app.
+
 ## Requirements
 
 * Rust (edition 2021) with a toolchain at least `1.92` (the `hayro` crate's
