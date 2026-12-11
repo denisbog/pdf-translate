@@ -89,26 +89,3 @@ pub fn button(ui: &mut egui::Ui, name: &str, box_size: f32, selected: bool, tool
     paint(ui, rect, name, (box_size * 0.5).round(), tint);
     if tooltip.is_empty() { resp } else { resp.on_hover_text(tooltip) }
 }
-
-/// The application badge (gear in a rounded square), used for the home button in the
-/// tab strip so the in-app icon matches the executable and window icon.
-pub fn app_badge(ui: &mut egui::Ui, box_size: f32, selected: bool, tooltip: &str) -> Response {
-    let t = Tokens::get(ui.ctx());
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(box_size), Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, ui.is_enabled(), selected, tooltip));
-    if selected {
-        ui.painter().rect_filled(rect, t.radius, t.accent_soft);
-    } else if resp.is_pointer_button_down_on() {
-        ui.painter().rect_filled(rect, t.radius, t.pressed);
-    } else if resp.hovered() {
-        ui.painter().rect_filled(rect, t.radius, t.hover);
-    }
-    let size = (box_size * 0.62).round();
-    egui::Image::from_bytes(
-        "bytes://app-badge.png",
-        egui::load::Bytes::Static(include_bytes!("../assets/icon-32.png")),
-    )
-    .fit_to_exact_size(Vec2::splat(size))
-    .paint_at(ui, Rect::from_center_size(rect.center(), Vec2::splat(size)));
-    resp.on_hover_text(tooltip)
-}

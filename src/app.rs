@@ -623,7 +623,7 @@ impl App {
                 }
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    if icons::app_badge(ui, 28.0, self.active.is_none(), "Home").clicked() {
+                    if icons::button(ui, "house", 28.0, self.active.is_none(), "Home").clicked() {
                         self.active = None;
                     }
                     // The tabs scroll sideways when there are many; the theme and help buttons

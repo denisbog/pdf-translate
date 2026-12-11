@@ -78,10 +78,10 @@ Inter typeface and Lucide icons — is PdfCraft's (`crates/ui-egui/src/theme.rs`
 
 ## Icon
 
-The application badge — a gear in a dark rounded square — is used everywhere: as the
-home button in the tab strip, as the window title-bar icon, and as the Windows
-executable icon. `assets/icon.ico` is embedded into the `.exe` by `build.rs` via
-`winres` on Windows; `assets/icon-32.png` / `assets/icon-32.rgba` are loaded in-app.
+The window title bar and the Windows executable use the same Lucide *house* icon that
+the tab strip's home button has always shown: `assets/icon.ico` (embedded into the
+`.exe` by `build.rs` via `winres` on Windows) and `assets/icon-32.rgba` (loaded with
+`ViewportBuilder::with_icon` for the title bar).
 
 ## Requirements
 
