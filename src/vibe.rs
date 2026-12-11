@@ -20,8 +20,36 @@ fn chat_model(label: &str) -> &str {
 }
 
 fn api_key() -> Result<String, String> {
+    if let Some(key) = load_api_key() {
+        return Ok(key);
+    }
     std::env::var("MISTRAL_API_KEY")
-        .map_err(|_| "MISTRAL_API_KEY is not set — export it to use vibe translation".to_string())
+        .map_err(|_| "no API key: set it in the menu or export MISTRAL_API_KEY".to_string())
+}
+
+const KEYRING_SERVICE: &str = "pdf-translate";
+const KEYRING_USER: &str = "mistral_api_key";
+
+/// Store the API key in the system secret service (Keychain / Keyring / Credential Manager).
+pub fn store_api_key(key: &str) -> Result<(), String> {
+    let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER).map_err(|e| format!("keyring unavailable: {e}"))?;
+    entry.set_password(key).map_err(|e| format!("cannot save API key to the system keyring: {e}"))
+}
+
+/// Load the API key from the system secret service, when one was saved there.
+pub fn load_api_key() -> Option<String> {
+    let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER).ok()?;
+    entry.get_password().ok()
+}
+
+/// Remove the API key from the system secret service.
+pub fn clear_api_key() -> Result<(), String> {
+    let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER).map_err(|e| format!("keyring unavailable: {e}"))?;
+    match entry.delete_credential() {
+        Ok(()) => Ok(()),
+        Err(keyring::Error::NoEntry) => Ok(()),
+        Err(e) => Err(format!("cannot delete API key: {e}")),
+    }
 }
 
 #[derive(serde::Serialize)]
