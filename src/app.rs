@@ -264,10 +264,12 @@ pub struct App {
     pending_zoom: Option<f32>,
     /// Debug overlay: draw each page's columns and text regions.
     debug_layout: bool,
-    /// The API key typed into the menu, masked until saved.
+    /// The API key typed into the dialog, masked until saved.
     api_key_input: String,
     /// Result of the last save/clear action on the API key.
     api_key_status: Option<String>,
+    /// Whether the API key dialog window is open.
+    api_key_dialog: bool,
 }
 
 impl App {
@@ -305,6 +307,7 @@ impl App {
             debug_layout: false,
             api_key_input: String::new(),
             api_key_status: None,
+            api_key_dialog: false,
         };
         // Files named on the command line win; otherwise reopen the last session's documents.
         let named: Vec<PathBuf> = std::env::args().skip(1).map(PathBuf::from).filter(|path| path.is_file()).collect();
@@ -777,7 +780,7 @@ impl App {
                 self.respawn_worker(&ctx);
             }
             ui.separator();
-            self.api_key_section(ui);
+            self.api_key_menu_entry(ui);
             ui.separator();
             if ui.button("Keyboard shortcuts").clicked() {
                 self.shortcuts = true;
@@ -786,9 +789,10 @@ impl App {
         });
     }
 
-    /// The Mistral API key entry, shown in the main menu when a `vibe:` model is selected.
-    /// The key is stored in the system secret service, never in the app's plain settings file.
-    fn api_key_section(&mut self, ui: &mut egui::Ui) {
+    /// The Mistral API key entry in the main menu: a status line and a button that opens
+    /// the key dialog. The editable field lives in a separate window, because a text edit
+    /// inside a menu popup would close the popup on click.
+    fn api_key_menu_entry(&mut self, ui: &mut egui::Ui) {
         if !crate::vibe::is_vibe(&self.settings.model) {
             return;
         }
@@ -802,33 +806,56 @@ impl App {
         } else {
             ui.label(RichText::new("Not set — vibe translation will fail").small().weak());
         }
-        let response = ui.add(
-            egui::TextEdit::singleline(&mut self.api_key_input)
-                .password(true)
-                .hint_text("sk-…")
-                .desired_width(200.0),
-        );
-        ui.horizontal(|ui| {
-            if ui.button("Save").clicked() && !self.api_key_input.trim().is_empty() {
-                match crate::vibe::store_api_key(self.api_key_input.trim()) {
-                    Ok(()) => {
-                        self.api_key_status = Some("API key saved to the system keyring".to_string());
-                        self.api_key_input.clear();
-                    }
-                    Err(error) => self.api_key_status = Some(error),
-                }
-            }
-            if stored && ui.button("Clear").clicked() {
-                match crate::vibe::clear_api_key() {
-                    Ok(()) => self.api_key_status = Some("API key removed".to_string()),
-                    Err(error) => self.api_key_status = Some(error),
-                }
-            }
-        });
-        if let Some(status) = &self.api_key_status {
-            ui.label(RichText::new(status).small().weak());
+        if ui.button("Set API key…").clicked() {
+            self.api_key_dialog = true;
+            ui.close();
         }
-        let _ = response;
+    }
+
+    /// The API key dialog window: masked input, Save/Clear, and the keyring status.
+    /// Stored via the system secret service, never in the app's plain settings file.
+    fn api_key_window(&mut self, ctx: &egui::Context) {
+        if !self.api_key_dialog {
+            return;
+        }
+        let mut open = true;
+        egui::Window::new("Mistral API key")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.set_min_width(280.0);
+                ui.label("Used by the vibe: translation models. Stored in the system keyring.");
+                ui.add_space(6.0);
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.api_key_input)
+                        .password(true)
+                        .hint_text("sk-…")
+                        .desired_width(260.0),
+                );
+                ui.horizontal(|ui| {
+                    if ui.button("Save").clicked() && !self.api_key_input.trim().is_empty() {
+                        match crate::vibe::store_api_key(self.api_key_input.trim()) {
+                            Ok(()) => {
+                                self.api_key_status = Some("API key saved to the system keyring".to_string());
+                                self.api_key_input.clear();
+                            }
+                            Err(error) => self.api_key_status = Some(error),
+                        }
+                    }
+                    if crate::vibe::load_api_key().is_some() && ui.button("Clear").clicked() {
+                        match crate::vibe::clear_api_key() {
+                            Ok(()) => self.api_key_status = Some("API key removed".to_string()),
+                            Err(error) => self.api_key_status = Some(error),
+                        }
+                    }
+                });
+                if let Some(status) = &self.api_key_status {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(status).small().weak());
+                }
+            });
+        self.api_key_dialog = open;
     }
 
     fn language_button(&mut self, ui: &mut egui::Ui) {
@@ -1499,6 +1526,7 @@ impl eframe::App for App {
         self.docs = docs;
         self.palette(&ctx);
         self.shortcuts_window(&ctx);
+        self.api_key_window(&ctx);
         self.toast_ui(&ctx);
     }
 
