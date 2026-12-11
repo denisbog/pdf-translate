@@ -62,8 +62,10 @@ impl Paragraph {
 }
 
 /// Whitespace-normalised text, so re-extraction with different line breaks still matches.
+/// Soft hyphens (the hyphenation marks the layout inserts at line breaks) are dropped, so a
+/// word hyphenated in one extraction and not in another still hashes the same.
 pub fn normalized(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+    text.split_whitespace().filter(|word| !word.chars().all(|c| c == '\u{00AD}')).map(|word| word.replace('\u{00AD}', "")).collect::<Vec<_>>().join(" ")
 }
 
 /// FNV-1a 64 of the normalised text, as hex. Stable across runs and toolchains.
@@ -187,13 +189,20 @@ fn starts_new_paragraph(current: &[Line], line: &Line, typical: f32) -> bool {
     if !(ph > 0.0 && lh > 0.0) {
         return true;
     }
-    let para_left = current.iter().map(|l| l.rect[0]).fold(f32::INFINITY, f32::min);
+    // The paragraph's left edge is its *median* line start, not the minimum: a sidebar box
+    // inset from the column has a ragged left edge (every line jitters), and the minimum would
+    // read that jitter as a first-line indent and split the box line by line.
+    let mut lefts: Vec<f32> = current.iter().map(|l| l.rect[0]).collect();
+    lefts.sort_by(f32::total_cmp);
+    let para_left = lefts[(lefts.len() - 1) / 2];
     let para_right = current.iter().map(|l| l.rect[2]).fold(f32::NEG_INFINITY, f32::max);
     // Two lines on the same visual line, the second continuing to the right, are one line split
     // in two (a bold run-in heading, or a line cut at a wide gap). The two must be set at the
     // same size: a rotated photo credit is a tall, narrow line *beside* a body line and must not
-    // swallow it.
-    if lh * 2.0 >= ph && ph * 2.0 >= lh && (line.rect[1] - prev.rect[1]).abs() <= lh.min(ph) * 0.5 && line.rect[0] >= prev.rect[2] - lh {
+    // swallow it. The forward gap must stay within a couple of line heights, though: a line that
+    // starts far to the right is the next column of a folded baseline (a gutter), not a
+    // continuation of this line.
+    if lh * 2.0 >= ph && ph * 2.0 >= lh && (line.rect[1] - prev.rect[1]).abs() <= lh.min(ph) * 0.5 && line.rect[0] >= prev.rect[2] - lh && line.rect[0] - prev.rect[2] <= lh.min(ph) * 2.0 {
         return false;
     }
     // Text wrapped beside a drop cap: the previous line is much taller than this one (it
@@ -203,14 +212,16 @@ fn starts_new_paragraph(current: &[Line], line: &Line, typical: f32) -> bool {
         return false;
     }
     // Extra leading between lines (a paragraph break, not a wrapped line). A small tolerance
-    // keeps a block set a hair looser than the page's median leading from breaking apart.
+    // keeps a block set a hair looser than the page's median leading from breaking apart — a
+    // sidebar box inset from the column is set slightly looser than the body and must stay one
+    // paragraph.
     let gap = line.rect[1] - prev.rect[3];
     // A line far above the one before it is a jump to another column or block, never a wrapped
     // line (the reading order goes top to bottom within a column).
     if gap < -(ph.max(lh)) {
         return true;
     }
-    if gap > (typical * 1.8).max(ph * 0.25) {
+    if gap > (typical * 2.0).max(ph * 0.3) {
         return true;
     }
     // A change of type size (a heading, a caption).
@@ -230,8 +241,9 @@ fn starts_new_paragraph(current: &[Line], line: &Line, typical: f32) -> bool {
     }
     // A line pulled out to the left of the paragraph's edge starts a new one (a new column,
     // a list). Not while the paragraph is just its indented first line: the body's first
-    // line then correctly sits to the left of that indent.
-    if current.len() >= 2 && line.rect[0] < para_left - lh * 1.2 {
+    // line then correctly sits to the left of that indent. The tolerance covers the ragged
+    // left edge of an inset box.
+    if current.len() >= 2 && line.rect[0] < para_left - lh * 1.5 {
         return true;
     }
     // No horizontal overlap with the paragraph at all.
@@ -239,21 +251,75 @@ fn starts_new_paragraph(current: &[Line], line: &Line, typical: f32) -> bool {
     overlap <= 0.0
 }
 
+/// Append `piece` to `out` the way two lines or paragraphs of one sentence are joined: a word
+/// broken over the break is put back together, a hyphenated compound broken at the break keeps
+/// its hyphen, and anything else is separated by a space.
+///
+/// A lower-case after a trailing hyphen is the second half of a broken word ("wengis-" /
+/// "tens" → "wengistens"); an upper-case one is a compound whose parts are capitalised anyway
+/// ("Mega-" / "Rechenzentrum" → "Mega-Rechenzentrum"), so the hyphen stays and no space is
+/// added.
+/// The hyphen characters the text layer can emit at a line break: the ASCII hyphen, the
+/// U+2010/U+2011 hyphens, and — in this document — the soft hyphen U+00AD, which the layout
+/// inserts wherever a word is broken at the end of a line.
+fn is_hyphen(c: char) -> bool {
+    matches!(c, '-' | '‐' | '‑' | '\u{00AD}')
+}
+
+/// Whether `out` ends on a hyphen.
+fn ends_with_hyphen(out: &str) -> bool {
+    out.chars().last().is_some_and(is_hyphen)
+}
+
+fn join_piece(out: &mut String, piece: &str) {
+    match piece.chars().next() {
+        Some(c) if c.is_lowercase() && ends_with_hyphen(out) => {
+            out.pop();
+        }
+        // A capital after a hyphen is a compound broken at the break ("Mega-" /
+        // "Rechenzentrum"): keep the hyphen, no space. A soft hyphen is a pure hyphenation
+        // mark, so it is normalised to a plain hyphen.
+        Some(_) if ends_with_hyphen(out) => {
+            if out.ends_with('\u{00AD}') {
+                out.pop();
+                out.push('-');
+            }
+        }
+        _ => out.push(' '),
+    }
+    out.push_str(piece);
+}
+
+/// Soft hyphens are hyphenation marks, not text: inside the text a soft hyphen before a
+/// lower-case letter vanishes ("Be­wegung" → "Bewegung") and before a capital it is a real
+/// compound hyphen ("Anti­Establishment" → "Anti-Establishment"). A trailing soft hyphen is
+/// kept, so the next line or paragraph can still tell a broken word from a split compound.
+fn clean_soft_hyphens(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{00AD}' && chars.peek().is_some() {
+            if chars.peek().is_some_and(|next| next.is_uppercase()) {
+                out.push('-');
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 fn join_lines(lines: &[Line]) -> String {
     let mut out = String::new();
     for (i, line) in lines.iter().enumerate() {
         let piece = line.text.trim();
         if i > 0 {
-            let dehyphenate = out.ends_with('-') && piece.chars().next().is_some_and(|c| c.is_lowercase());
-            if dehyphenate {
-                out.pop();
-            } else {
-                out.push(' ');
-            }
+            join_piece(&mut out, piece);
+        } else {
+            out.push_str(piece);
         }
-        out.push_str(piece);
     }
-    out
+    clean_soft_hyphens(&out)
 }
 
 fn to_paragraph(lines: Vec<Line>) -> Option<Paragraph> {
@@ -442,6 +508,11 @@ fn overlaps_x(a: &Line, b: &Line) -> bool {
     a.rect[2].min(b.rect[2]) - a.rect[0].max(b.rect[0]) > 0.0
 }
 
+/// Whether a line's box reaches into a column at all.
+fn line_overlaps_column(line: &Line, column: &[f32; 2]) -> bool {
+    line.rect[2].min(column[1]) - line.rect[0].max(column[0]) > 0.0
+}
+
 /// Vertical centre of a line.
 fn center_y(line: &Line) -> f32 {
     (line.rect[1] + line.rect[3]) / 2.0
@@ -451,9 +522,12 @@ fn center_y(line: &Line) -> f32 {
 /// whose columns were folded into one block, it emits them baseline by baseline (left,
 /// right, left, right…), which would fuse two columns into a single paragraph.
 ///
-/// Lines are read column by column, top to bottom. A line that spans several columns (a
-/// headline, a caption) only separates the columns it actually covers: a column beside it
-/// keeps flowing, so an article that runs past a headline stays one paragraph.
+/// Lines are read top to bottom within a column, left to right across columns. Only article
+/// separators split the page into bands: a headline-sized line (a headline, a pull quote — also
+/// one whose box reaches into two columns, since headlines are often indented) starts a new
+/// block below it in every column, so two stacked articles never interleave. A spanning line in
+/// the top band of the page opens the page the same way. Caption-sized spanning lines (figure
+/// captions, credits) do not split bands.
 pub fn order_lines(lines: Vec<Line>) -> Vec<Line> {
     let count = lines.len();
     if count < 4 {
@@ -469,33 +543,69 @@ pub fn order_lines(lines: Vec<Line>) -> Vec<Line> {
     let separator: Vec<bool> = column_of.iter().map(Option::is_none).collect();
     let spanning: Vec<usize> = (0..count).filter(|index| separator[*index]).collect();
 
+    // A line set in headline type (much taller than the page's usual line) starts a new block:
+    // two stacked articles must not interleave column by column, so a headline pushes every
+    // line below it into a later band — even in columns its box does not cover (a headline is
+    // often indented, so its box can sit mostly in one column). A caption-sized spanning line
+    // only separates the columns its box actually covers, so a column beside a figure caption
+    // keeps flowing.
+    let mut heights: Vec<f32> = lines.iter().map(Line::height).collect();
+    heights.sort_by(f32::total_cmp);
+    let typical_height = heights[heights.len() / 2].max(0.1);
+    let headline = |index: usize| lines[index].height() > typical_height * 1.5;
+    let covers_two = |index: usize| columns.iter().filter(|column| line_overlaps_column(&lines[index], column)).count() >= 2;
+    // A rotated credit is a tall, narrow strip in a gutter — headline-sized by shape, but it is
+    // not a headline and must not split the page into blocks.
+    let blocker = |index: usize| !is_rotated(&lines[index]) && headline(index) && (separator[index] || covers_two(index));
+    let blockers: Vec<usize> = (0..count).filter(|index| blocker(*index)).collect();
+
     // A spanning line in the top band of the page (a headline or standfirst over the columns)
     // opens the page: it separates *every* column, because the text beside it belongs to the
-    // article under it, not before it. A mid-page spanning line only separates the columns its
-    // box actually covers, so a column beside it keeps flowing.
+    // article under it, not before it.
     let top = lines.iter().map(|line| line.rect[1]).fold(f32::INFINITY, f32::min);
     let bottom = lines.iter().map(|line| line.rect[3]).fold(f32::NEG_INFINITY, f32::max);
     let header = |index: usize| separator[index] && lines[index].rect[1] <= top + (bottom - top) * 0.15;
+    // Within a band the flow is plain top-to-bottom in a column, left-to-right across columns.
+    // Only article separators split bands: a spanning line in the top band of the page, and a
+    // headline-sized line (a headline or pull quote, also one whose box reaches into two
+    // columns, since headlines are often indented). Caption-sized spanning lines (figure
+    // captions, credits) do not split: they sit beside the text and are emitted with their band.
     let band_of: Vec<usize> = (0..count)
         .map(|index| {
             let line = &lines[index];
-            spanning
-                .iter()
-                .filter(|other| {
-                    let other = **other;
-                    if other == index {
-                        return false;
+            let mut bands = 0;
+            for other in spanning.iter().chain(blockers.iter()) {
+                let other = *other;
+                if other == index {
+                    continue;
+                }
+                let span = &lines[other];
+                if header(other) {
+                    // Never push another separator: a headline and the standfirst under it
+                    // belong together, ahead of the columns.
+                    if !separator[index] {
+                        bands += 1;
                     }
-                    let span = &lines[other];
-                    if header(other) {
-                        // Never push another separator: a headline and the standfirst under it
-                        // belong together, ahead of the columns.
-                        !separator[index]
-                    } else {
-                        overlaps_x(line, span) && span.rect[3] <= center_y(line)
+                } else if blocker(other) {
+                    // Below the headline (a line may start a hair above it, beside its first
+                    // line) every column opens a new block — but only when the headline's
+                    // columns carry body text above it, i.e. a second article is stacked under
+                    // it. With only a kicker or a photo above, the headline tops its own
+                    // columns and the flow stays plain left-to-right.
+                    let splits = columns.iter().enumerate().any(|(column, _)| {
+                        line_overlaps_column(span, &columns[column])
+                            && lines.iter().enumerate().any(|(j, l)| {
+                                // Body text above the headline, below the page's top band (the
+                                // running head and folio there are furniture, not an article).
+                                j != other && column_of[j] == Some(column) && l.rect[3] <= span.rect[1] && l.rect[1] > top + (bottom - top) * 0.15 && l.height() >= typical_height
+                            })
+                    });
+                    if splits && line.rect[1] >= span.rect[1] - line.height() * 2.0 {
+                        bands += 1;
                     }
-                })
-                .count()
+                }
+            }
+            bands
         })
         .collect();
     let bands = band_of.iter().copied().max().map_or(0, |max| max + 1);
@@ -556,9 +666,52 @@ pub fn extract(page: &PageText) -> Vec<Paragraph> {
     if let Some(paragraph) = to_paragraph(current) {
         out.push(paragraph);
     }
+    merge_split_paragraphs(&mut out, &columns, typical);
     align_to_columns(&mut out, &columns);
     classify(&mut out);
     out
+}
+
+/// Re-join paragraphs that were split although they are one block: same column, same type
+/// size, a gap within the normal leading tolerance, and the same left edge. The reading-order
+/// bands can split a block that straddles a headline beside it (a teaser running past a
+/// headline in the next column); a real paragraph break carries a first-line indent or extra
+/// leading, so it is not merged.
+fn merge_split_paragraphs(paragraphs: &mut Vec<Paragraph>, columns: &[[f32; 2]], typical: f32) {
+    let mut out: Vec<Paragraph> = Vec::with_capacity(paragraphs.len());
+    for paragraph in paragraphs.drain(..) {
+        // The other half of a split block need not be adjacent in reading order (a headline in
+        // a neighbouring column can sit between the two halves), so search back for the closest
+        // paragraph that is the same block: same column, same type size, a vertical gap within
+        // the normal leading tolerance, and no first-line indent — the fragment's first line
+        // starts at the block's left edge, while a new paragraph's first line is indented
+        // (its union box hides that, so compare the lines, not the rects).
+        let first_left = paragraph.lines.first().map_or(paragraph.rect[0], |line| line.rect[0]);
+        let candidate = out.iter().rev().position(|last| {
+            let mut lefts: Vec<f32> = last.lines.iter().map(|line| line.rect[0]).collect();
+            lefts.sort_by(f32::total_cmp);
+            let block_left = lefts.get((lefts.len() - 1) / 2).copied().unwrap_or(last.rect[0]);
+            column_of_rect(last.rect, columns) == column_of_rect(paragraph.rect, columns)
+                && (paragraph.size - last.size).abs() <= last.size * 0.1
+                && {
+                    let gap = paragraph.rect[1] - last.rect[3];
+                    gap >= -last.size && gap <= (typical * 2.0).max(last.size * 0.3)
+                }
+                && (first_left - block_left).abs() <= last.size
+        });
+        if let Some(offset) = candidate {
+            let index = out.len() - 1 - offset;
+            let last = &mut out[index];
+            let mut lines = std::mem::take(&mut last.lines);
+            lines.extend(paragraph.lines);
+            if let Some(merged) = to_paragraph(lines) {
+                *last = merged;
+            }
+            continue;
+        }
+        out.push(paragraph);
+    }
+    *paragraphs = out;
 }
 
 /// A paragraph's box starts at the ink of its first glyph, which jitters by a fraction of a
@@ -659,6 +812,16 @@ pub fn body_mask(paragraphs: &[Paragraph]) -> Vec<bool> {
     paragraphs.iter().map(Paragraph::is_body).collect()
 }
 
+/// The y positions (page view space, y down) of the display lines that separate articles:
+/// paragraphs in display type much larger than the body (headlines, pull quotes), each of which
+/// starts a new block in the reading order. For the debug overlay's separator rules.
+pub fn article_separators(paragraphs: &[Paragraph]) -> Vec<f32> {
+    let body = body_size(paragraphs);
+    let mut tops: Vec<f32> = paragraphs.iter().filter(|p| p.kind == Kind::Display && p.size > body * 1.5).map(|p| p.rect[1]).collect();
+    tops.sort_by(f32::total_cmp);
+    tops
+}
+
 /// Punctuation that closes a sentence. A paragraph ending with one of these has finished the
 /// last sentence it carries, so nothing runs on into the paragraph after it.
 const TERMINATORS: [char; 7] = ['.', '!', '?', '…', '。', '！', '？'];
@@ -714,6 +877,48 @@ fn unfinished(paragraph: &Paragraph) -> bool {
     !paragraph.text.trim().is_empty() && !ends_sentence(&paragraph.text)
 }
 
+/// The signals that decide whether a sentence runs from one paragraph into the next, on a
+/// column, page or article break. Every signal can be switched off, so a caller can relax the
+/// join (or tighten it) without changing the geometry rules.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct JoinOptions {
+    /// Sentence stoppers: a paragraph ending on `.`, `!`, `?` … (behind a closing quote or a
+    /// byline) has finished its sentence, so nothing runs on into the next paragraph.
+    pub stoppers: bool,
+    /// Font change: the two paragraphs are set at the same type size, or the run breaks — the
+    /// next block is a deck or a new article in another size, not the tail of the sentence.
+    pub font_change: bool,
+    /// Extra space: the vertical gap between the two paragraphs is no wider than a normal
+    /// leading step, or the run breaks — the paragraph below is a new paragraph set apart by
+    /// extra leading, not the wrapped tail of the one above. Only meaningful within a page,
+    /// where the two boxes share a column.
+    pub space: bool,
+}
+
+impl Default for JoinOptions {
+    fn default() -> Self {
+        JoinOptions { stoppers: true, font_change: true, space: true }
+    }
+}
+
+/// Whether two paragraphs are set at the same type size (within the page-break tolerance).
+fn same_type_size(above: &Paragraph, below: &Paragraph) -> bool {
+    (below.size - above.size).abs() <= above.size * 0.08
+}
+
+/// The vertical gap between two paragraphs of one page, in points (negative when the boxes
+/// overlap, as after a column fold).
+fn gap_between(above: &Paragraph, below: &Paragraph) -> f32 {
+    below.rect[1] - above.rect[3]
+}
+
+/// Whether the gap between two paragraphs of one page carries extra leading: clearly wider
+/// than the normal leading step of the paragraph above.
+fn extra_space(above: &Paragraph, below: &Paragraph) -> bool {
+    let normal = above.size * (above.line_spacing - 1.0).max(0.3);
+    gap_between(above, below) > normal * 1.6
+}
+
 /// Whether the sentence of `above` runs on into `below`, two paragraphs adjacent in reading
 /// order (the paragraph below, the top of the next column, or the top of the next page).
 ///
@@ -721,14 +926,23 @@ fn unfinished(paragraph: &Paragraph) -> bool {
 /// lower-case (or caseless, as in CJK) word is only taken for a cut when `below` opens
 /// mid-sentence too: a heading carries no full stop either, but the body under it starts a new
 /// sentence with a capital.
-pub fn continues_into(above: &Paragraph, below: &Paragraph) -> bool {
-    if !unfinished(above) {
+///
+/// `options` switches the extra signals: the sentence stoppers, a font change between the
+/// paragraphs, and extra leading in the gap between them.
+pub fn continues_into(above: &Paragraph, below: &Paragraph, options: JoinOptions) -> bool {
+    if options.stoppers && !unfinished(above) {
+        return false;
+    }
+    if options.font_change && !same_type_size(above, below) {
+        return false;
+    }
+    if options.space && extra_space(above, below) {
         return false;
     }
     let Some(last) = last_significant(&above.text) else {
         return false;
     };
-    if matches!(last, ',' | ';' | ':' | '-' | '–' | '—' | '(' | '[' | '«') {
+    if is_hyphen(last) || matches!(last, ',' | ';' | ':' | '–' | '—' | '(' | '[' | '«') {
         return true;
     }
     first_significant(&below.text).is_some_and(|first| !first.is_uppercase())
@@ -741,14 +955,21 @@ pub fn continues_into(above: &Paragraph, below: &Paragraph) -> bool {
 /// carries on at the next column's top even when its next word is a name that begins with a
 /// capital. The heading case is only a risk *within* a column, where the next paragraph after a
 /// title starts a new sentence — at a column top the text is the tail of the column before.
-pub fn continues_at_boundary(above: &Paragraph, below: &Paragraph) -> bool {
-    if !unfinished(above) || below.text.trim().is_empty() {
+///
+/// A font change at the column top still breaks the run: a deck or the standfirst of a new
+/// article that begins the column is set in another size, and it is not the tail of the
+/// sentence the column before was cut on.
+pub fn continues_at_boundary(above: &Paragraph, below: &Paragraph, options: JoinOptions) -> bool {
+    if options.stoppers && !unfinished(above) || below.text.trim().is_empty() {
+        return false;
+    }
+    if options.font_change && !same_type_size(above, below) {
         return false;
     }
     let Some(last) = last_significant(&above.text) else {
         return false;
     };
-    matches!(last, ',' | ';' | ':' | '-' | '–' | '—' | '(' | '[' | '«') || last.is_alphabetic()
+    is_hyphen(last) || matches!(last, ',' | ';' | ':' | '–' | '—' | '(' | '[' | '«') || last.is_alphabetic()
 }
 
 /// Whether the sentence of `above` runs on into `below` across a **page** break.
@@ -758,17 +979,17 @@ pub fn continues_at_boundary(above: &Paragraph, below: &Paragraph) -> bool {
 /// so the case alone cannot decide. A bigger size is a new article's standfirst or an advert
 /// (`Als Einzelheft oder im Abo…`, `Sicherheit Wie der Wiener…`) and is rejected. A clause cut at
 /// a comma, dash or colon is taken for a continuation whatever follows.
-pub fn continues_across_page(above: &Paragraph, below: &Paragraph) -> bool {
-    if !unfinished(above) || below.text.trim().is_empty() {
+pub fn continues_across_page(above: &Paragraph, below: &Paragraph, options: JoinOptions) -> bool {
+    if (options.stoppers && !unfinished(above)) || below.text.trim().is_empty() {
         return false;
     }
     let Some(last) = last_significant(&above.text) else {
         return false;
     };
     let first = first_significant(&below.text);
-    let same_size = (below.size - above.size).abs() <= above.size * 0.08;
+    let same_size = !options.font_change || same_type_size(above, below);
     match last {
-        '-' | '‐' => first.is_some_and(|first| first.is_lowercase()) || same_size,
+        _ if is_hyphen(last) => first.is_some_and(|first| first.is_lowercase()) || same_size,
         ',' | ';' | ':' | '–' | '—' | '(' | '[' | '«' => true,
         // A word or sentence carried over the page break is set at the same size; a different
         // size is another article's text (or an advert) that merely starts lower-case by chance.
@@ -783,9 +1004,10 @@ pub fn continues_across_page(above: &Paragraph, below: &Paragraph) -> bool {
 ///
 /// `boundary[i]` marks a paragraph that sits at the top of a column: the step into it uses the
 /// column-break rule, which lets a name that begins with a capital continue the sentence.
-pub fn spans_filtered(paragraphs: &[Paragraph], keep: &[bool], boundary: &[bool]) -> Vec<(usize, usize)> {
+/// `options` carries the signals (sentence stoppers, font change, extra space) each step uses.
+pub fn spans_filtered(paragraphs: &[Paragraph], keep: &[bool], boundary: &[bool], options: JoinOptions) -> Vec<(usize, usize)> {
     let selected: Vec<usize> = (0..paragraphs.len()).filter(|index| keep.get(*index).copied().unwrap_or(false)).collect();
-    let runs = spans_of(paragraphs, &selected, boundary);
+    let runs = spans_of(paragraphs, &selected, boundary, options);
     let mut spans: Vec<(usize, usize)> = (0..paragraphs.len()).map(|index| (index, index)).collect();
     for (slot, &index) in selected.iter().enumerate() {
         spans[index] = runs[slot];
@@ -794,7 +1016,7 @@ pub fn spans_filtered(paragraphs: &[Paragraph], keep: &[bool], boundary: &[bool]
 }
 
 /// The runs over a selected sequence of paragraphs, as `(first, last)` paragraph indices.
-fn spans_of(paragraphs: &[Paragraph], selected: &[usize], boundary: &[bool]) -> Vec<(usize, usize)> {
+fn spans_of(paragraphs: &[Paragraph], selected: &[usize], boundary: &[bool], options: JoinOptions) -> Vec<(usize, usize)> {
     let count = selected.len();
     let mut runs: Vec<(usize, usize)> = (0..count).map(|slot| (selected[slot], selected[slot])).collect();
     let runs_on: Vec<bool> = (0..count)
@@ -802,10 +1024,15 @@ fn spans_of(paragraphs: &[Paragraph], selected: &[usize], boundary: &[bool]) -> 
             slot + 1 < count && {
                 let above = &paragraphs[selected[slot]];
                 let below = &paragraphs[selected[slot + 1]];
+                // The extra-space signal only reads a gap between two *adjacent* paragraphs:
+                // when a caption or a figure is stepped over, the gap spans that figure and
+                // says nothing about the two body fragments.
+                let adjacent = selected[slot + 1] == selected[slot] + 1;
+                let step = if adjacent { options } else { JoinOptions { space: false, ..options } };
                 if boundary.get(selected[slot + 1]).copied().unwrap_or(false) {
-                    continues_at_boundary(above, below)
+                    continues_at_boundary(above, below, step)
                 } else {
-                    continues_into(above, below)
+                    continues_into(above, below, step)
                 }
             }
         })
@@ -832,23 +1059,19 @@ fn spans_of(paragraphs: &[Paragraph], selected: &[usize], boundary: &[bool]) -> 
 }
 
 /// Join paragraphs translated as one, the way a paragraph's own lines are joined: a word broken
-/// over the break is put back together, otherwise a space separates them.
+/// over the break is put back together, a hyphenated compound broken at the break keeps its
+/// hyphen, otherwise a space separates them.
 pub fn join_paragraph_text(paragraphs: &[&Paragraph]) -> String {
     let mut out = String::new();
     for paragraph in paragraphs {
         let piece = paragraph.text.trim();
         if out.is_empty() {
             out.push_str(piece);
-            continue;
-        }
-        if out.ends_with('-') && piece.chars().next().is_some_and(|c| c.is_lowercase()) {
-            out.pop();
         } else {
-            out.push(' ');
+            join_piece(&mut out, piece);
         }
-        out.push_str(piece);
     }
-    out
+    clean_soft_hyphens(&out)
 }
 
 /// The text of a run of paragraphs translated as one.
@@ -871,7 +1094,7 @@ mod tests {
 
     /// The page's runs with nothing filtered out, as the sentence tests want.
     fn spans(paragraphs: &[Paragraph]) -> Vec<(usize, usize)> {
-        spans_filtered(paragraphs, &vec![true; paragraphs.len()], &vec![false; paragraphs.len()])
+        spans_filtered(paragraphs, &vec![true; paragraphs.len()], &vec![false; paragraphs.len()], JoinOptions::default())
     }
 
     #[test]
@@ -891,7 +1114,7 @@ mod tests {
         assert_eq!(page[2].kind, Kind::Body);
         assert_eq!(page[3].kind, Kind::Display);
         // A caption between two body fragments of one sentence does not break the run.
-        let spans = spans_filtered(&page, &body_mask(&page), &vec![false; page.len()]);
+        let spans = spans_filtered(&page, &body_mask(&page), &vec![false; page.len()], JoinOptions::default());
         assert_eq!(spans, vec![(0, 2), (1, 1), (0, 2), (3, 3)]);
     }
 
@@ -911,20 +1134,21 @@ mod tests {
 
     #[test]
     fn an_advertisement_is_not_a_page_continuation() {
+        let options = JoinOptions::default();
         let article = |text: &str| paragraph_at(text, [0.0, 0.0, 100.0, 10.0], 9.2);
         let cut = article("in schweren Fällen wengis-");
         // A page that opens an advert or a new article is set larger: not the tail of the cut word.
-        assert!(!continues_across_page(&cut, &paragraph_at("Als Einzelheft oder im Abo erhältlich", [0.0, 0.0, 100.0, 14.0], 12.9)));
-        assert!(!continues_across_page(&cut, &paragraph_at("Sicherheit zuerst.", [0.0, 0.0, 100.0, 11.0], 10.0)));
-        assert!(continues_across_page(&cut, &article("tens weiter.")));
+        assert!(!continues_across_page(&cut, &paragraph_at("Als Einzelheft oder im Abo erhältlich", [0.0, 0.0, 100.0, 14.0], 12.9), options));
+        assert!(!continues_across_page(&cut, &paragraph_at("Sicherheit zuerst.", [0.0, 0.0, 100.0, 11.0], 10.0), options));
+        assert!(continues_across_page(&cut, &article("tens weiter."), options));
         // A capitalised German noun at the same size carries the sentence on across the page.
-        assert!(continues_across_page(&article("mit der Benhamous Frau um ein paar"), &article("Ecken verbandelt sein soll.")));
+        assert!(continues_across_page(&article("mit der Benhamous Frau um ein paar"), &article("Ecken verbandelt sein soll."), options));
         // A clause cut at a comma still carries on whatever the next page opens with.
-        assert!(continues_across_page(&article("wie folgt,"), &article("Ecken zuerst.")));
+        assert!(continues_across_page(&article("wie folgt,"), &article("Ecken zuerst."), options));
         // A lower-case opening only continues the sentence at the same type size; a different
         // size is another article (or the line under an advert) that happens to start lower-case.
-        assert!(continues_across_page(&article("Am Ende der Geschichte"), &article("geschuetzte Stadtsilhouette")));
-        assert!(!continues_across_page(&article("Am Ende der Geschichte"), &paragraph_at("geschuetzte Stadtsilhouette", [0.0, 0.0, 100.0, 14.0], 12.9)));
+        assert!(continues_across_page(&article("Am Ende der Geschichte"), &article("geschuetzte Stadtsilhouette"), options));
+        assert!(!continues_across_page(&article("Am Ende der Geschichte"), &paragraph_at("geschuetzte Stadtsilhouette", [0.0, 0.0, 100.0, 14.0], 12.9), options));
     }
 
     #[test]
@@ -964,20 +1188,111 @@ mod tests {
 
     #[test]
     fn a_column_break_takes_a_capital_next_word() {
+        let options = JoinOptions::default();
         let above = paragraph("The sentence is cut here");
         let below = paragraph("Müller carries on.");
         // Within one column this is read as a title and a new sentence …
-        assert!(!continues_into(&above, &below));
+        assert!(!continues_into(&above, &below, options));
         // … but at a column top it is the tail of the sentence the column before was cut on.
-        assert!(continues_at_boundary(&above, &below));
-        assert!(!continues_at_boundary(&paragraph("A finished sentence."), &below));
+        assert!(continues_at_boundary(&above, &below, options));
+        assert!(!continues_at_boundary(&paragraph("A finished sentence."), &below, options));
     }
 
+
+    #[test]
+    fn the_sentence_stoppers_are_an_option() {
+        let above = paragraph("A finished sentence.");
+        let below = paragraph("and a lower-case tail");
+        // With the stoppers on, a full stop closes the sentence …
+        assert!(!continues_into(&above, &below, JoinOptions::default()));
+        // … and with them off, the lower-case opening alone carries the run on.
+        let relaxed = JoinOptions { stoppers: false, ..JoinOptions::default() };
+        assert!(continues_into(&above, &below, relaxed));
+    }
+
+    #[test]
+    fn a_font_change_breaks_the_run() {
+        let options = JoinOptions::default();
+        let above = paragraph_at("the sentence is cut", [40.0, 100.0, 200.0, 110.0], 9.2);
+        // Within a page, a paragraph set in another size is a deck, not the tail.
+        let resized = paragraph_at("and carries on", [40.0, 113.0, 200.0, 123.0], 11.0);
+        assert!(!continues_into(&above, &resized, options));
+        // At a column top, a new article's standfirst in a larger size is not the continuation.
+        let deck = paragraph_at("Ecken verbandelt sein soll.", [0.0, 0.0, 100.0, 10.0], 12.9);
+        assert!(!continues_at_boundary(&above, &deck, options));
+        // With the font-change signal off, the column-top rule applies again.
+        let relaxed = JoinOptions { font_change: false, ..JoinOptions::default() };
+        assert!(continues_at_boundary(&above, &deck, relaxed));
+    }
+
+    #[test]
+    fn extra_space_breaks_the_run_within_a_page() {
+        let options = JoinOptions::default();
+        let above = paragraph_at("the sentence is cut", [40.0, 100.0, 200.0, 110.0], 9.2);
+        // Normal leading between the paragraphs: the sentence carries on.
+        let tight = paragraph_at("and carries on", [40.0, 113.0, 200.0, 123.0], 9.2);
+        assert!(continues_into(&above, &tight, options));
+        // A wide gap (extra leading) before the next paragraph: a new paragraph, not a tail.
+        let spaced = paragraph_at("and carries on", [40.0, 130.0, 200.0, 140.0], 9.2);
+        assert!(!continues_into(&above, &spaced, options));
+        // With the space signal off, the text alone decides again.
+        let relaxed = JoinOptions { space: false, ..JoinOptions::default() };
+        assert!(continues_into(&above, &spaced, relaxed));
+    }
 
     #[test]
     fn a_word_broken_over_the_break_is_rejoined() {
         let page = vec![paragraph("The word contin-"), paragraph("ues without a stop.")];
         assert_eq!(span_text(&page, (0, 1)), "The word continues without a stop.");
+    }
+
+    #[test]
+    fn a_compound_broken_over_a_page_break_keeps_its_hyphen() {
+        // "…geplantes Mega-" at the bottom of one page, "Rechenzentrum im Ort." at the top of
+        // the next: a capital after the hyphen is a compound, not a broken word, so the hyphen
+        // stays and no space is added.
+        let above = paragraph_at("Nun streitet die Gemeinde über ein geplantes Mega-", [0.0, 0.0, 100.0, 10.0], 9.2);
+        let below = paragraph_at("Rechenzentrum im Ort. Das Projekt macht viele wütend.", [0.0, 0.0, 100.0, 10.0], 9.2);
+        assert!(continues_across_page(&above, &below, JoinOptions::default()));
+        let page = vec![
+            paragraph("Nun streitet die Gemeinde über ein geplantes Mega-"),
+            paragraph("Rechenzentrum im Ort. Das Projekt macht viele wütend."),
+        ];
+        assert_eq!(span_text(&page, (0, 1)), "Nun streitet die Gemeinde über ein geplantes Mega-Rechenzentrum im Ort. Das Projekt macht viele wütend.");
+    }
+
+    #[test]
+    fn a_soft_hyphen_at_a_page_break_joins_the_compound() {
+        // The layout emits a soft hyphen (U+00AD) wherever a word is broken at a line end:
+        // "…geplantes Mega­" at the bottom of one page, "Rechenzentrum im Ort." at the top of
+        // the next.
+        let options = JoinOptions::default();
+        let above = paragraph_at("Nun streitet die Gemeinde über ein geplantes Mega\u{00AD}", [0.0, 0.0, 100.0, 10.0], 9.2);
+        let below = paragraph_at("Rechenzentrum im Ort. Das Projekt macht viele wütend.", [0.0, 0.0, 100.0, 10.0], 9.2);
+        assert!(continues_across_page(&above, &below, options));
+        assert!(continues_at_boundary(&above, &below, options));
+        let page = vec![
+            paragraph("Nun streitet die Gemeinde über ein geplantes Mega\u{00AD}"),
+            paragraph("Rechenzentrum im Ort. Das Projekt macht viele wütend."),
+        ];
+        assert_eq!(span_text(&page, (0, 1)), "Nun streitet die Gemeinde über ein geplantes Mega-Rechenzentrum im Ort. Das Projekt macht viele wütend.");
+    }
+
+    #[test]
+    fn a_soft_hyphen_at_a_line_break_is_removed() {
+        // "Sie­ geszug" (soft hyphen at the line end) is the broken word "Siegeszug".
+        let lines = vec![
+            Line { text: "der weltweite Sie\u{00AD}".to_string(), rect: [0.0, 0.0, 100.0, 10.0] },
+            Line { text: "geszug eines rechten".to_string(), rect: [0.0, 12.0, 100.0, 22.0] },
+        ];
+        assert_eq!(join_lines(&lines), "der weltweite Siegeszug eines rechten");
+        // A soft hyphen inside the text: before a lower-case letter it vanishes, before a
+        // capital it is a real compound hyphen ("Latino­Be­wegung" → "Latino-Bewegung").
+        let lines = vec![
+            Line { text: "das Epizentrum der Latino\u{00AD}Be\u{00AD}".to_string(), rect: [0.0, 0.0, 100.0, 10.0] },
+            Line { text: "wegung in den USA".to_string(), rect: [0.0, 12.0, 100.0, 22.0] },
+        ];
+        assert_eq!(join_lines(&lines), "das Epizentrum der Latino-Bewegung in den USA");
     }
 
     #[test]
@@ -1028,6 +1343,141 @@ mod tests {
     }
 
     #[test]
+    fn stacked_articles_do_not_interleave() {
+        // Two articles stacked on one page: the Bremen article over columns 2-3 under its
+        // headline, the Militar article across all three columns under its headline (which is
+        // indented, so its box sits mostly in column 2). The Militar body must be read as one
+        // block after the Bremen body, not interleaved column by column.
+        let line = |x0: f32, y0: f32, x1: f32, h: f32, text: &str| Line { text: text.to_string(), rect: [x0, y0, x1, y0 + h] };
+        let mut lines = Vec::new();
+        lines.push(line(27.0, 34.0, 90.0, 10.0, "folio"));
+        // A teaser block above the second headline, below the page's top band.
+        for i in 0..3 {
+            lines.push(line(27.0, 200.0 + i as f32 * 12.0, 200.0, 10.0, "teaser"));
+        }
+        // Bremen: headline over columns 2-3, body in both columns.
+        lines.push(line(254.5, 346.0, 522.2, 18.0, "bremen-headline"));
+        for i in 0..3 {
+            lines.push(line(211.4, 383.0 + i as f32 * 12.0, 385.1, 10.0, "b2"));
+        }
+        for i in 0..3 {
+            lines.push(line(395.6, 383.0 + i as f32 * 12.0, 569.4, 10.0, "b3"));
+        }
+        // Militar: indented headline reaching into columns 1-2, body in all three columns.
+        lines.push(line(130.5, 598.0, 277.7, 18.0, "militar-headline"));
+        for i in 0..3 {
+            lines.push(line(26.9, 635.0 + i as f32 * 12.0, 200.8, 10.0, "m1"));
+            lines.push(line(211.4, 635.0 + i as f32 * 12.0, 385.1, 10.0, "m2"));
+            lines.push(line(395.6, 582.0 + i as f32 * 12.0, 567.9, 10.0, "m3"));
+        }
+        let ordered = order_lines(lines);
+        let texts: Vec<&str> = ordered.iter().map(|line| line.text.as_str()).collect();
+        let pos = |text: &str| texts.iter().position(|t| *t == text).unwrap();
+        assert!(pos("b2") < pos("b3"), "Bremen body reads column by column: {texts:?}");
+        assert!(pos("b3") < pos("m1") && pos("m1") < pos("m2") && pos("m2") < pos("m3"), "the article below the headline is one block: {texts:?}");
+    }
+
+    #[test]
+    fn an_inset_box_with_a_ragged_left_edge_stays_one_paragraph() {
+        // A sidebar box inset from the column: every line starts a few points further right
+        // than the column margin, with a ragged left edge, and is set slightly looser than the
+        // body. It must not be split line by line — the box is one selection.
+        let line = |x0: f32, y0: f32, x1: f32| Line { text: "text".to_string(), rect: [x0, y0, x1, y0 + 9.5] };
+        let boxy = vec![
+            line(60.3, 633.7, 263.5),
+            line(52.2, 645.7, 270.4),
+            line(44.7, 657.7, 277.7),
+            line(49.5, 669.7, 274.4),
+            line(55.1, 681.7, 266.8),
+            line(47.1, 693.7, 274.8),
+        ];
+        let mut current: Vec<Line> = Vec::new();
+        for line in boxy {
+            if !current.is_empty() {
+                assert!(!starts_new_paragraph(&current, &line, 1.3), "box line at x={} split the box", line.rect[0]);
+            }
+            current.push(line);
+        }
+        // A first-line indent of a real paragraph still breaks: body at 312, first line at 323.
+        let body = line(312.0, 100.0, 438.0);
+        let indented = line(323.1, 110.5, 438.0);
+        assert!(starts_new_paragraph(&[body], &indented, 1.3));
+    }
+
+    #[test]
+    fn a_block_split_by_a_neighbouring_headline_is_merged_again() {
+        // A teaser running past a headline in the next column can be split across reading-order
+        // bands: same column, same size, same left edge, normal gap — one paragraph again.
+        let teaser = |y0: f32, y1: f32| Paragraph {
+            text: "Plus text".to_string(),
+            rect: [26.9, y0, 182.5, y1],
+            size: 14.5,
+            line_spacing: 1.24,
+            lines: vec![Line { text: "Plus text".to_string(), rect: [26.9, y0, 182.5, y1] }],
+            kind: Kind::Display,
+        };
+        let columns = [[26.9, 200.8]];
+        let mut page = vec![teaser(167.0, 325.4), teaser(328.9, 361.4)];
+        merge_split_paragraphs(&mut page, &columns, 1.3);
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0].rect, [26.9, 167.0, 182.5, 361.4]);
+        // A real first-line indent (left edge a line height further in) is not merged.
+        let body = |x0: f32, y0: f32| Paragraph {
+            text: "text".to_string(),
+            rect: [x0, y0, 200.0, y0 + 9.2],
+            size: 9.2,
+            line_spacing: 1.14,
+            lines: vec![Line { text: "text".to_string(), rect: [x0, y0, 200.0, y0 + 9.2] }],
+            kind: Kind::Body,
+        };
+        let mut page = vec![body(35.6, 645.9), body(47.0, 656.9)];
+        merge_split_paragraphs(&mut page, &columns, 1.3);
+        assert_eq!(page.len(), 2);
+        // A new paragraph whose first line is indented is not merged either — its union box
+        // still starts at the block's left edge, so the first line's edge is what counts.
+        let line = |x0: f32, y0: f32| Line { text: "text".to_string(), rect: [x0, y0, 200.0, y0 + 9.2] };
+        let previous = Paragraph { text: "a".to_string(), rect: [27.1, 100.0, 200.0, 109.2], size: 9.2, line_spacing: 1.14, lines: vec![line(27.1, 100.0)], kind: Kind::Body };
+        let indented = Paragraph { text: "b".to_string(), rect: [27.1, 110.5, 200.0, 129.9], size: 9.2, line_spacing: 1.14, lines: vec![line(38.2, 110.5), line(27.1, 120.7)], kind: Kind::Body };
+        let mut page = vec![previous, indented];
+        merge_split_paragraphs(&mut page, &columns, 1.3);
+        assert_eq!(page.len(), 2);
+    }
+
+    #[test]
+    fn article_separators_are_the_headline_sized_display_lines() {
+        let body = "Ein langer Fliesstext, damit die Grundschrift die Seite bestimmt. ".repeat(8);
+        let mut page = vec![
+            paragraph_at(&body, [40.0, 100.0, 200.0, 300.0], 9.2),
+            paragraph_at("Zwischenüberschrift", [40.0, 320.0, 200.0, 338.0], 18.0),
+            paragraph_at("Noch ein Absatz.", [40.0, 400.0, 200.0, 430.0], 9.2),
+        ];
+        classify(&mut page);
+        assert_eq!(article_separators(&page), vec![320.0]);
+    }
+
+    #[test]
+    fn a_photo_caption_beside_a_full_column_does_not_reorder_columns() {
+        // A photo over columns 1-2 with its caption, column 3 full height: the flow stays
+        // left to right (col1, col2, col3) — the caption is not an article separator.
+        let line = |x0: f32, y0: f32, x1: f32, h: f32, text: &str| Line { text: text.to_string(), rect: [x0, y0, x1, y0 + h] };
+        let mut lines = Vec::new();
+        // Caption spanning columns 1-2 at the top, beside column 3's full-height text.
+        lines.push(line(35.6, 300.2, 353.2, 8.2, "caption"));
+        for i in 0..3 {
+            lines.push(line(35.6, 362.4 + i as f32 * 12.0, 207.6, 9.2, "c1"));
+        }
+        for i in 0..3 {
+            lines.push(line(219.9, 362.4 + i as f32 * 12.0, 391.8, 9.2, "c2"));
+        }
+        for i in 0..5 {
+            lines.push(line(404.1, 68.4 + i as f32 * 12.0, 576.0, 9.2, "c3"));
+        }
+        let ordered = order_lines(lines);
+        let first = |t: &str| ordered.iter().position(|l| l.text.starts_with(t)).unwrap();
+        assert!(first("c1") < first("c2") && first("c2") < first("c3"), "columns read left to right: {:?}", ordered.iter().map(|l| &l.text).collect::<Vec<_>>());
+    }
+
+    #[test]
     fn a_rotated_credit_does_not_swallow_a_body_line() {
         let credit = Line { text: "Foto: DER SPIEGEL".to_string(), rect: [40.0, 100.0, 44.5, 206.0] };
         let body = Line { text: "Ziel: sie dazu zu bringen".to_string(), rect: [52.0, 104.0, 200.0, 113.0] };
@@ -1038,3 +1488,5 @@ mod tests {
         assert!(starts_new_paragraph(&[credit], &body, 2.0));
     }
 }
+
+

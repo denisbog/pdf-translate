@@ -1393,25 +1393,35 @@ impl App {
             // Clicks: a paragraph (or its chip) asks for a translation; a translated
             // paragraph opens its card again.
             let clicked = ui.input(|input| input.pointer.primary_clicked());
+            let right_clicked = ui.input(|input| input.pointer.secondary_clicked());
             let click_pos = ui.input(|input| input.pointer.interact_pos()).filter(|position| ui.rect_contains_pointer(Rect::from_min_size(*position, Vec2::splat(1.0))));
-            if clicked && !self.pan {
+            if (clicked || right_clicked) && !self.pan {
                 if let Some(position) = click_pos {
-                    let on_chip = doc.chip_rect.is_some_and(|rect| rect.contains(position));
-                    let over_card = doc.card_rects.iter().any(|rect| rect.contains(position));
-                    let hit = if on_chip {
-                        doc.active
-                    } else if over_card {
-                        None
+                    if right_clicked {
+                        // Right-click copies the sentence the paragraph belongs to.
+                        if let Some(hit) = hit_test(&geoms, &doc.client.slots, position) {
+                            let run = sentence_run(doc, hit.0, hit.1);
+                            ui.ctx().copy_text(run_text(doc, &run));
+                            self.toast("Copied the sentence to the clipboard");
+                        }
                     } else {
-                        hit_test(&geoms, &doc.client.slots, position)
-                    };
-                    if let Some(hit) = hit {
-                        doc.active = Some(hit);
-                        // Translate the whole sentence the clicked paragraph belongs to.
-                        let run = sentence_run(doc, hit.0, hit.1);
-                        let text = run_text(doc, &run);
-                        let key = paragraphs::content_key(&text);
-                        self.request(doc, key, text, hit.0);
+                        let on_chip = doc.chip_rect.is_some_and(|rect| rect.contains(position));
+                        let over_card = doc.card_rects.iter().any(|rect| rect.contains(position));
+                        let hit = if on_chip {
+                            doc.active
+                        } else if over_card {
+                            None
+                        } else {
+                            hit_test(&geoms, &doc.client.slots, position)
+                        };
+                        if let Some(hit) = hit {
+                            doc.active = Some(hit);
+                            // Translate the whole sentence the clicked paragraph belongs to.
+                            let run = sentence_run(doc, hit.0, hit.1);
+                            let text = run_text(doc, &run);
+                            let key = paragraphs::content_key(&text);
+                            self.request(doc, key, text, hit.0);
+                        }
                     }
                 }
             }
@@ -1889,6 +1899,12 @@ fn draw_layout(painter: &egui::Painter, page_rect: Rect, zoom: f32, layout: &Pag
         let at = Pos2::new(rect.left() + 3.0, (rect.top() - size.y - 1.0).max(page_rect.top() + 1.0));
         painter.rect_filled(Rect::from_min_size(at, size), 2.0, Color32::from_white_alpha(225));
         painter.galley(at, galley, color);
+    }
+    // Article separators: a full-width rule at the top of every headline-sized display line, so
+    // the blocks the reading order splits into bands are visible at a glance.
+    for y in paragraphs::article_separators(paragraphs) {
+        let y = page_rect.top() + y * zoom;
+        painter.line_segment([Pos2::new(page_rect.left(), y), Pos2::new(page_rect.right(), y)], Stroke::new(1.5, span_color.gamma_multiply(0.9)));
     }
     // Each paragraph carries its reading-order number in its region's colour, so the run inside
     // a region is easy to follow and a paragraph that belongs to the wrong region stands out.
