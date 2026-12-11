@@ -59,7 +59,7 @@ const LANGUAGES: &[(&str, &str)] = &[
     ("uk", "Українська"),
     ("tr", "Türkçe"),
 ];
-const MODELS: &[&str] = &["qwen2.5:1.5b", "qwen2.5:3b"];
+const MODELS: &[&str] = &["vibe:mistral-large", "vibe:mistral-small", "qwen2.5:1.5b", "qwen2.5:3b"];
 
 /// A document to reopen on the next launch, and the page the reader was on.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -264,6 +264,12 @@ pub struct App {
     pending_zoom: Option<f32>,
     /// Debug overlay: draw each page's columns and text regions.
     debug_layout: bool,
+    /// The API key typed into the dialog, masked until saved.
+    api_key_input: String,
+    /// Result of the last save/clear action on the API key.
+    api_key_status: Option<String>,
+    /// Whether the API key dialog window is open.
+    api_key_dialog: bool,
 }
 
 impl App {
@@ -299,6 +305,9 @@ impl App {
             fit_width: false,
             pending_zoom: None,
             debug_layout: false,
+            api_key_input: String::new(),
+            api_key_status: None,
+            api_key_dialog: false,
         };
         // Files named on the command line win; otherwise reopen the last session's documents.
         let named: Vec<PathBuf> = std::env::args().skip(1).map(PathBuf::from).filter(|path| path.is_file()).collect();
@@ -665,7 +674,7 @@ impl App {
                             self.shortcuts = true;
                         }
                         if icons::button(ui, "info", 28.0, false, "About").clicked() {
-                            self.toast("PDF Translate — reading with local-model translations");
+                            self.toast("PDF Translate — reading with translations");
                         }
                     });
                 });
@@ -771,11 +780,94 @@ impl App {
                 self.respawn_worker(&ctx);
             }
             ui.separator();
+            self.api_key_menu_entry(ui);
+            ui.separator();
             if ui.button("Keyboard shortcuts").clicked() {
                 self.shortcuts = true;
                 ui.close();
             }
         });
+    }
+
+    /// The Mistral API key entry in the main menu: a status line and a button that opens
+    /// the key dialog. The editable field lives in a separate window, because a text edit
+    /// inside a menu popup would close the popup on click.
+    fn api_key_menu_entry(&mut self, ui: &mut egui::Ui) {
+        if !crate::vibe::is_vibe(&self.settings.model) {
+            return;
+        }
+        ui.label(RichText::new("Mistral API key").small().color(Tokens::get(ui.ctx()).text_faint));
+        let env = std::env::var_os("MISTRAL_API_KEY").is_some();
+        if let Some(tail) = crate::vibe::key_tail() {
+            ui.label(RichText::new(format!("Saved (…{tail})")).small().weak());
+            if ui.button("Forget API key").clicked() {
+                match crate::vibe::clear_api_key() {
+                    Ok(()) => self.toast("API key forgotten"),
+                    Err(error) => self.toast(error),
+                }
+                ui.close();
+            }
+        } else if env {
+            ui.label(RichText::new("Using MISTRAL_API_KEY from the environment").small().weak());
+        } else {
+            ui.label(RichText::new("Not set — vibe translation will fail").small().weak());
+        }
+        if ui.button("Set API key…").clicked() {
+            self.api_key_dialog = true;
+            ui.close();
+        }
+    }
+
+    /// The API key dialog window: masked input, Save/Clear, and the keyring status.
+    /// Stored via the system secret service, never in the app's plain settings file.
+    fn api_key_window(&mut self, ctx: &egui::Context) {
+        if !self.api_key_dialog {
+            return;
+        }
+        let mut open = true;
+        let mut should_close = false;
+        egui::Window::new("Mistral API key")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.set_min_width(280.0);
+                ui.label("Used by the vibe: translation models. Stored in the system keyring.");
+                ui.add_space(6.0);
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.api_key_input)
+                        .password(true)
+                        .hint_text("sk-…")
+                        .desired_width(260.0),
+                );
+                ui.horizontal(|ui| {
+                    if ui.button("Save").clicked() && !self.api_key_input.trim().is_empty() {
+                        match crate::vibe::store_api_key(self.api_key_input.trim()) {
+                            Ok(()) => {
+                                self.api_key_input.clear();
+                                self.toast("API key saved");
+                                should_close = true;
+                            }
+                            Err(error) => self.api_key_status = Some(error),
+                        }
+                    }
+                    if crate::vibe::load_api_key().is_some() && ui.button("Clear").clicked() {
+                        match crate::vibe::clear_api_key() {
+                            Ok(()) => self.api_key_status = Some("API key removed".to_string()),
+                            Err(error) => self.api_key_status = Some(error),
+                        }
+                    }
+                });
+                if let Some(tail) = crate::vibe::key_tail() {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(format!("Key recognised (…{tail})")).small().weak());
+                }
+                if let Some(status) = &self.api_key_status {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(status).small().weak());
+                }
+            });
+        self.api_key_dialog = open && !should_close;
     }
 
     fn language_button(&mut self, ui: &mut egui::Ui) {
@@ -922,7 +1014,7 @@ impl App {
                         self.shortcuts = true;
                     }
                     if icons::button(ui, "info", 36.0, false, "About").clicked() {
-                        self.toast("PDF Translate — local-model paragraph translations");
+                        self.toast("PDF Translate — paragraph translations");
                     }
                 });
             });
@@ -1446,6 +1538,7 @@ impl eframe::App for App {
         self.docs = docs;
         self.palette(&ctx);
         self.shortcuts_window(&ctx);
+        self.api_key_window(&ctx);
         self.toast_ui(&ctx);
     }
 

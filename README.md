@@ -3,8 +3,9 @@
 A native PDF reader built on the [`hayro`](https://github.com/LaurenzV/hayro)
 renderer. Hover a paragraph and its
 translation appears *inside the document*, next to the paragraph, set in the same
-format as the paragraph it belongs to. Translations come from a local Qwen2.5 ONNX
-model running in-process through ONNX Runtime — the same setup as
+format as the paragraph it belongs to. Translations come from Mistral's La Plateforme
+API (the `vibe:` models, authenticated with `MISTRAL_API_KEY`) or from a local Qwen2.5
+ONNX model running in-process through ONNX Runtime — the same setup as
 [`~/llm/transcribe`](../transcribe).
 
 ```
@@ -83,9 +84,15 @@ Inter typeface and Lucide icons — is PdfCraft's (`crates/ui-egui/src/theme.rs`
   `hayro` crate, and the geometry types its `Device` trait uses come from `kurbo`.
   Both are fetched from crates.io and cached under `~/.cargo` after the first
   build. `hayro` is MIT OR Apache-2.0.
-* ONNX Runtime with the CUDA provider. On this machine the copy bundled with
-  sherpa-onnx is used (`~/sherpa-onnx/.../lib/libonnxruntime.so`); it is found
-  automatically. Override with `PDF_TRANSLATE_ORT_DIR`.
+* `MISTRAL_API_KEY` for the `vibe:` models — translation via Mistral's La Plateforme
+  API (`vibe:mistral-large`, `vibe:mistral-small`). This is the default backend. The key
+  can also be entered in the app (**Menu → Set API key…**, shown when a `vibe:` model is
+  selected) and is then persisted securely: in a `0600` file under
+  `~/.config/pdf-translate/api-key` and mirrored into the system secret service. The menu
+  shows the key's last two characters (`Saved (…xy)`) as confirmation it is recognised.
+* ONNX Runtime with the CUDA provider, for the local `qwen2.5:` models. On this machine
+  the copy bundled with sherpa-onnx is used (`~/sherpa-onnx/.../lib/libonnxruntime.so`);
+  it is found automatically. Override with `PDF_TRANSLATE_ORT_DIR`.
   **On Windows** there is no such bundle, and the `onnxruntime.dll` that ships in
   `C:\Windows\System32` is far too old for the models (it supports model IR 9,
   they are IR 10). The runtime and the CUDA libraries it loads have to be put in
@@ -149,8 +156,8 @@ pdf-translate --lines document.pdf 0
 # sanity-check every page: no paragraph may mix two columns
 pdf-translate --check document.pdf
 
-# translate one paragraph and print it
-pdf-translate --translate document.pdf 0 14 en qwen2.5:1.5b
+# translate one paragraph and print it (vibe: or qwen2.5: model label)
+pdf-translate --translate document.pdf 0 14 en vibe:mistral-large
 ```
 
 Debug environment variables: `PDF_TRANSLATE_PAGE=<n>` opens the document at that
@@ -201,6 +208,7 @@ ten seconds while the app runs.
 | `src/typeface.rs` | the document's body family (serif/sans/mono) from its font names |
 | `src/store.rs` | translation cache + background translation worker |
 | `src/llm.rs` | local Qwen2.5 ONNX decoder (KV-cache loop) — adapted from `transcribe` |
+| `src/vibe.rs` | translation via Mistral La Plateforme API (`vibe:` models, `MISTRAL_API_KEY`) |
 | `tools/xctl.py` | tiny X11 helper used to script hover/click during development |
 | `tools/fetch-ort-windows.ps1` | fetches ONNX Runtime + CUDA/cuBLAS/cuFFT/cuDNN 9 into `ort/` on Windows |
 
@@ -227,8 +235,10 @@ numbered batches, which keeps a small model from drifting or summarising.
 
 ## Notes and limitations
 
-* The default `qwen2.5:1.5b` is fast and good enough for gist reading; switch to
-  `qwen2.5:3b` for quality (it runs on the CPU path here, so it is slower).
+* The default `vibe:mistral-large` translates via Mistral's La Plateforme API and needs
+  `MISTRAL_API_KEY`; `vibe:mistral-small` is faster and cheaper. The local `qwen2.5:1.5b`
+  is fast and good enough for gist reading; switch to `qwen2.5:3b` for quality (it runs
+  on the CPU path here, so it is slower).
 * Multi-column pages are read column by column: the columns are found from where lines
   start, and a line that runs across columns (a heading or a caption) only separates the
   columns it covers, so a column beside it keeps flowing and paragraphs never mix two
