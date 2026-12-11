@@ -1,10 +1,11 @@
-//! PDF Translate — read a PDF and see each paragraph's translation from a local model,
-//! rendered beside the paragraph it belongs to.
+//! PDF Translate — read a PDF and see each paragraph's translation, rendered beside the
+//! paragraph it belongs to.
 //!
 //! Pages are rasterised and their text layer extracted by the
 //! [`hayro`](https://github.com/LaurenzV/hayro) crate; paragraphs are grouped from the
-//! reading-order text; translations come from a local Qwen2.5 ONNX model running in-process
-//! through ONNX Runtime, the same setup the transcribe project uses.
+//! reading-order text; translations come either from Mistral's La Plateforme API (the
+//! `vibe:` models, using `MISTRAL_API_KEY`) or from a local Qwen2.5 ONNX model running
+//! in-process through ONNX Runtime, the same setup the transcribe project uses.
 //!
 //! Debug helpers (no UI):
 //!   pdf-translate --paragraphs <file.pdf> [page]
@@ -20,6 +21,7 @@ mod render;
 mod store;
 mod theme;
 mod typeface;
+mod vibe;
 mod widgets;
 
 use std::sync::Arc;

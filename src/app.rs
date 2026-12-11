@@ -59,7 +59,7 @@ const LANGUAGES: &[(&str, &str)] = &[
     ("uk", "Українська"),
     ("tr", "Türkçe"),
 ];
-const MODELS: &[&str] = &["qwen2.5:1.5b", "qwen2.5:3b"];
+const MODELS: &[&str] = &["vibe:mistral-large", "vibe:mistral-small", "qwen2.5:1.5b", "qwen2.5:3b"];
 
 /// A document to reopen on the next launch, and the page the reader was on.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -665,7 +665,7 @@ impl App {
                             self.shortcuts = true;
                         }
                         if icons::button(ui, "info", 28.0, false, "About").clicked() {
-                            self.toast("PDF Translate — reading with local-model translations");
+                            self.toast("PDF Translate — reading with translations");
                         }
                     });
                 });
@@ -922,7 +922,7 @@ impl App {
                         self.shortcuts = true;
                     }
                     if icons::button(ui, "info", 36.0, false, "About").clicked() {
-                        self.toast("PDF Translate — local-model paragraph translations");
+                        self.toast("PDF Translate — paragraph translations");
                     }
                 });
             });

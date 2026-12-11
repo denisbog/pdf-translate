@@ -15,6 +15,7 @@ use std::thread::JoinHandle;
 use serde::{Deserialize, Serialize};
 
 use crate::llm::{self, Llm};
+use crate::vibe;
 
 /// Which part of a request is running, shown next to the paragraph.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -269,6 +270,32 @@ pub fn translate_paragraph(llm: &mut Llm, text: &str, target: &str) -> Result<St
     Ok(out.join(" ").split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
+/// Translate one paragraph via the vibe (Mistral La Plateforme) API: sentence by
+/// sentence in small numbered batches, same shape as the local model.
+pub fn translate_paragraph_vibe(label: &str, text: &str, target: &str) -> Result<String, String> {
+    let sentences = split_sentences(text);
+    if sentences.is_empty() {
+        return Ok(String::new());
+    }
+    let target_name = llm::language_name(target);
+    let mut out: Vec<String> = Vec::with_capacity(sentences.len());
+    for batch in sentences.chunks(5) {
+        match vibe::translate_batch(label, batch, &target_name) {
+            Ok(lines) => out.extend(lines),
+            Err(first) => {
+                // Fall back to one sentence at a time.
+                for sentence in batch {
+                    match vibe::translate_batch(label, std::slice::from_ref(sentence), &target_name) {
+                        Ok(lines) => out.extend(lines),
+                        Err(_) => return Err(first),
+                    }
+                }
+            }
+        }
+    }
+    Ok(out.join(" ").split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
 /// Translation worker: owns the model, answers jobs in order, reports stages.
 pub struct Worker {
     jobs: Option<Sender<Job>>,
@@ -308,6 +335,12 @@ impl Worker {
             .name("translator".into())
             .spawn(move || {
                 let mut llm: Option<Llm> = None;
+                let use_vibe = vibe::is_vibe(&thread_model);
+                if use_vibe {
+                    if let Ok(mut log) = worker_log.lock() {
+                        log.push(format!("translation backend: vibe ({thread_model})"));
+                    }
+                }
                 while let Ok(job) = job_rx.recv() {
                     if worker_cancel.load(Ordering::Relaxed) {
                         break;
@@ -321,6 +354,32 @@ impl Worker {
                         continue;
                     }
                     notify(Update::Stage(job.doc, job.key.clone(), Stage::Queued));
+                    if use_vibe {
+                        notify(Update::Stage(job.doc, job.key.clone(), Stage::Translating));
+                        let result = translate_paragraph_vibe(&thread_model, &job.text, &job.target);
+                        if worker_cancel.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        match result {
+                            Ok(translation) if !translation.trim().is_empty() => {
+                                let doc = job.doc;
+                                let key = job.key.clone();
+                                let source = job.text.clone();
+                                let saved = job
+                                    .store
+                                    .lock()
+                                    .map_err(|_| "cache lock poisoned".to_string())
+                                    .and_then(|mut store| store.insert(&key, source.clone(), translation.clone(), job.page));
+                                match saved {
+                                    Ok(()) => notify(Update::Done { doc, key }),
+                                    Err(error) => notify(Update::Stage(doc, key, Stage::Failed(error))),
+                                }
+                            }
+                            Ok(_) => notify(Update::Stage(job.doc, job.key.clone(), Stage::Failed("the model returned nothing".into()))),
+                            Err(error) => notify(Update::Stage(job.doc, job.key.clone(), Stage::Failed(error))),
+                        }
+                        continue;
+                    }
                     if llm.is_none() {
                         notify(Update::Stage(job.doc, job.key.clone(), Stage::LoadingModel));
                         let runtime = llm::prepare_runtime();
@@ -394,9 +453,13 @@ impl Worker {
     }
 }
 
-/// Command-line helper: load the local model and translate one piece of text.
+/// Command-line helper: load the model and translate one piece of text.
 /// Used by `pdf-translate --translate …` for testing without the UI.
 pub fn translate_with_model(model: &str, text: &str, target: &str) -> Result<String, String> {
+    if vibe::is_vibe(model) {
+        eprintln!("using vibe ({model})");
+        return translate_paragraph_vibe(model, text, target);
+    }
     let runtime = llm::prepare_runtime();
     if let Some(lib) = llm::runtime_path().or(runtime.as_deref()) {
         eprintln!("onnx runtime: {}", lib.display());
