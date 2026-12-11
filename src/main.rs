@@ -49,17 +49,8 @@ fn main() -> eframe::Result<()> {
         _ => {}
     }
 
-    let icon = egui::viewport::IconData {
-        rgba: include_bytes!("../assets/icon-32.rgba").to_vec(),
-        width: 32,
-        height: 32,
-    };
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1360.0, 920.0])
-            .with_min_inner_size([720.0, 480.0])
-            .with_title("PDF Translate")
-            .with_icon(icon),
+        viewport: egui::ViewportBuilder::default().with_inner_size([1360.0, 920.0]).with_min_inner_size([720.0, 480.0]).with_title("PDF Translate"),
         ..Default::default()
     };
     eframe::run_native("PDF Translate", options, Box::new(|cc| Ok(Box::new(app::App::new(cc)))))

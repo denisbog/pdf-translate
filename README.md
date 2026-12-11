@@ -76,13 +76,6 @@ Inter typeface and Lucide icons — is PdfCraft's (`crates/ui-egui/src/theme.rs`
 
 ![PDF Translate: hovering a paragraph shows its translation beside it, in the document's own type](doc/Screenshot_20261010_122823.jpeg)
 
-## Icon
-
-The window title bar and the Windows executable use the same Lucide *house* icon that
-the tab strip's home button has always shown: `assets/icon.ico` (embedded into the
-`.exe` by `build.rs` via `winres` on Windows) and `assets/icon-32.rgba` (loaded with
-`ViewportBuilder::with_icon` for the title bar).
-
 ## Requirements
 
 * Rust (edition 2021) with a toolchain at least `1.92` (the `hayro` crate's
