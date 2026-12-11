@@ -845,6 +845,7 @@ impl App {
                         match crate::vibe::store_api_key(self.api_key_input.trim()) {
                             Ok(()) => {
                                 self.api_key_input.clear();
+                                self.toast("API key saved");
                                 should_close = true;
                             }
                             Err(error) => self.api_key_status = Some(error),
