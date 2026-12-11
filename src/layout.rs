@@ -282,4 +282,18 @@ mod tests {
         let pages = [Some((first.as_slice(), &layout)), Some((noun.as_slice(), &noun_layout))];
         assert_eq!(sentence_run(&pages, 0, 0), vec![(0, 0), (1, 0)]);
     }
+
+    #[test]
+    fn a_hyphenated_compound_broken_over_a_page_is_one_run() {
+        let paragraph = |text: &str, kind, size: f32| Paragraph { text: text.to_string(), rect: [40.0, 0.0, 200.0, 10.0], size, line_spacing: 1.35, lines: Vec::new(), kind };
+        // "…geplantes Mega-" at the bottom of one page, "Rechenzentrum im Ort." at the top of the
+        // next: the capital after the hyphen is a compound, and the sentence carries on.
+        let first = vec![paragraph("Nun streitet die Gemeinde über ein geplantes Mega-", crate::paragraphs::Kind::Body, 9.0)];
+        let layout = analyze_with(&first, &[[40.0, 200.0]]);
+        let tail = vec![paragraph("Rechenzentrum im Ort. Das Projekt macht viele wütend.", crate::paragraphs::Kind::Body, 9.0)];
+        let tail_layout = analyze_with(&tail, &[[40.0, 200.0]]);
+        let pages = [Some((first.as_slice(), &layout)), Some((tail.as_slice(), &tail_layout))];
+        assert_eq!(sentence_run(&pages, 0, 0), vec![(0, 0), (1, 0)]);
+        assert_eq!(sentence_run(&pages, 1, 0), vec![(0, 0), (1, 0)]);
+    }
 }

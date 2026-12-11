@@ -239,19 +239,39 @@ fn starts_new_paragraph(current: &[Line], line: &Line, typical: f32) -> bool {
     overlap <= 0.0
 }
 
+/// Append `piece` to `out` the way two lines or paragraphs of one sentence are joined: a word
+/// broken over the break is put back together, a hyphenated compound broken at the break keeps
+/// its hyphen, and anything else is separated by a space.
+///
+/// A lower-case after a trailing hyphen is the second half of a broken word ("wengis-" /
+/// "tens" → "wengistens"); an upper-case one is a compound whose parts are capitalised anyway
+/// ("Mega-" / "Rechenzentrum" → "Mega-Rechenzentrum"), so the hyphen stays and no space is
+/// added.
+/// Whether `out` ends on a hyphen (any of the hyphen characters the text layer can emit).
+fn ends_with_hyphen(out: &str) -> bool {
+    out.ends_with('-') || out.ends_with('‐') || out.ends_with('‑')
+}
+
+fn join_piece(out: &mut String, piece: &str) {
+    match piece.chars().next() {
+        Some(c) if c.is_lowercase() && ends_with_hyphen(out) => {
+            out.pop();
+        }
+        Some(_) if ends_with_hyphen(out) => {}
+        _ => out.push(' '),
+    }
+    out.push_str(piece);
+}
+
 fn join_lines(lines: &[Line]) -> String {
     let mut out = String::new();
     for (i, line) in lines.iter().enumerate() {
         let piece = line.text.trim();
         if i > 0 {
-            let dehyphenate = out.ends_with('-') && piece.chars().next().is_some_and(|c| c.is_lowercase());
-            if dehyphenate {
-                out.pop();
-            } else {
-                out.push(' ');
-            }
+            join_piece(&mut out, piece);
+        } else {
+            out.push_str(piece);
         }
-        out.push_str(piece);
     }
     out
 }
@@ -779,7 +799,7 @@ pub fn continues_into(above: &Paragraph, below: &Paragraph, options: JoinOptions
     let Some(last) = last_significant(&above.text) else {
         return false;
     };
-    if matches!(last, ',' | ';' | ':' | '-' | '–' | '—' | '(' | '[' | '«') {
+    if matches!(last, ',' | ';' | ':' | '-' | '‐' | '‑' | '–' | '—' | '(' | '[' | '«') {
         return true;
     }
     first_significant(&below.text).is_some_and(|first| !first.is_uppercase())
@@ -806,7 +826,7 @@ pub fn continues_at_boundary(above: &Paragraph, below: &Paragraph, options: Join
     let Some(last) = last_significant(&above.text) else {
         return false;
     };
-    matches!(last, ',' | ';' | ':' | '-' | '–' | '—' | '(' | '[' | '«') || last.is_alphabetic()
+    matches!(last, ',' | ';' | ':' | '-' | '‐' | '‑' | '–' | '—' | '(' | '[' | '«') || last.is_alphabetic()
 }
 
 /// Whether the sentence of `above` runs on into `below` across a **page** break.
@@ -826,7 +846,7 @@ pub fn continues_across_page(above: &Paragraph, below: &Paragraph, options: Join
     let first = first_significant(&below.text);
     let same_size = !options.font_change || same_type_size(above, below);
     match last {
-        '-' | '‐' => first.is_some_and(|first| first.is_lowercase()) || same_size,
+        '-' | '‐' | '‑' => first.is_some_and(|first| first.is_lowercase()) || same_size,
         ',' | ';' | ':' | '–' | '—' | '(' | '[' | '«' => true,
         // A word or sentence carried over the page break is set at the same size; a different
         // size is another article's text (or an advert) that merely starts lower-case by chance.
@@ -896,21 +916,17 @@ fn spans_of(paragraphs: &[Paragraph], selected: &[usize], boundary: &[bool], opt
 }
 
 /// Join paragraphs translated as one, the way a paragraph's own lines are joined: a word broken
-/// over the break is put back together, otherwise a space separates them.
+/// over the break is put back together, a hyphenated compound broken at the break keeps its
+/// hyphen, otherwise a space separates them.
 pub fn join_paragraph_text(paragraphs: &[&Paragraph]) -> String {
     let mut out = String::new();
     for paragraph in paragraphs {
         let piece = paragraph.text.trim();
         if out.is_empty() {
             out.push_str(piece);
-            continue;
-        }
-        if out.ends_with('-') && piece.chars().next().is_some_and(|c| c.is_lowercase()) {
-            out.pop();
         } else {
-            out.push(' ');
+            join_piece(&mut out, piece);
         }
-        out.push_str(piece);
     }
     out
 }
@@ -1085,6 +1101,21 @@ mod tests {
     fn a_word_broken_over_the_break_is_rejoined() {
         let page = vec![paragraph("The word contin-"), paragraph("ues without a stop.")];
         assert_eq!(span_text(&page, (0, 1)), "The word continues without a stop.");
+    }
+
+    #[test]
+    fn a_compound_broken_over_a_page_break_keeps_its_hyphen() {
+        // "…geplantes Mega-" at the bottom of one page, "Rechenzentrum im Ort." at the top of
+        // the next: a capital after the hyphen is a compound, not a broken word, so the hyphen
+        // stays and no space is added.
+        let above = paragraph_at("Nun streitet die Gemeinde über ein geplantes Mega-", [0.0, 0.0, 100.0, 10.0], 9.2);
+        let below = paragraph_at("Rechenzentrum im Ort. Das Projekt macht viele wütend.", [0.0, 0.0, 100.0, 10.0], 9.2);
+        assert!(continues_across_page(&above, &below, JoinOptions::default()));
+        let page = vec![
+            paragraph("Nun streitet die Gemeinde über ein geplantes Mega-"),
+            paragraph("Rechenzentrum im Ort. Das Projekt macht viele wütend."),
+        ];
+        assert_eq!(span_text(&page, (0, 1)), "Nun streitet die Gemeinde über ein geplantes Mega-Rechenzentrum im Ort. Das Projekt macht viele wütend.");
     }
 
     #[test]
