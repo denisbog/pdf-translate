@@ -522,11 +522,12 @@ fn center_y(line: &Line) -> f32 {
 /// whose columns were folded into one block, it emits them baseline by baseline (left,
 /// right, left, right…), which would fuse two columns into a single paragraph.
 ///
-/// Lines are read column by column, top to bottom. A line that spans several columns separates
-/// the columns below it: a headline-sized one (a headline, a pull quote) separates *every*
-/// column, so the article under it is read as one block and never interleaves with the article
-/// above; a caption-sized one only separates the columns its box actually covers, so a column
-/// beside a figure caption keeps flowing.
+/// Lines are read top to bottom within a column, left to right across columns. Only article
+/// separators split the page into bands: a headline-sized line (a headline, a pull quote — also
+/// one whose box reaches into two columns, since headlines are often indented) starts a new
+/// block below it in every column, so two stacked articles never interleave. A spanning line in
+/// the top band of the page opens the page the same way. Caption-sized spanning lines (figure
+/// captions, credits) do not split bands.
 pub fn order_lines(lines: Vec<Line>) -> Vec<Line> {
     let count = lines.len();
     if count < 4 {
@@ -553,7 +554,9 @@ pub fn order_lines(lines: Vec<Line>) -> Vec<Line> {
     let typical_height = heights[heights.len() / 2].max(0.1);
     let headline = |index: usize| lines[index].height() > typical_height * 1.5;
     let covers_two = |index: usize| columns.iter().filter(|column| line_overlaps_column(&lines[index], column)).count() >= 2;
-    let blocker = |index: usize| headline(index) && (separator[index] || covers_two(index));
+    // A rotated credit is a tall, narrow strip in a gutter — headline-sized by shape, but it is
+    // not a headline and must not split the page into blocks.
+    let blocker = |index: usize| !is_rotated(&lines[index]) && headline(index) && (separator[index] || covers_two(index));
     let blockers: Vec<usize> = (0..count).filter(|index| blocker(*index)).collect();
 
     // A spanning line in the top band of the page (a headline or standfirst over the columns)
@@ -562,6 +565,11 @@ pub fn order_lines(lines: Vec<Line>) -> Vec<Line> {
     let top = lines.iter().map(|line| line.rect[1]).fold(f32::INFINITY, f32::min);
     let bottom = lines.iter().map(|line| line.rect[3]).fold(f32::NEG_INFINITY, f32::max);
     let header = |index: usize| separator[index] && lines[index].rect[1] <= top + (bottom - top) * 0.15;
+    // Within a band the flow is plain top-to-bottom in a column, left-to-right across columns.
+    // Only article separators split bands: a spanning line in the top band of the page, and a
+    // headline-sized line (a headline or pull quote, also one whose box reaches into two
+    // columns, since headlines are often indented). Caption-sized spanning lines (figure
+    // captions, credits) do not split: they sit beside the text and are emitted with their band.
     let band_of: Vec<usize> = (0..count)
         .map(|index| {
             let line = &lines[index];
@@ -584,8 +592,6 @@ pub fn order_lines(lines: Vec<Line>) -> Vec<Line> {
                     if line.rect[1] >= span.rect[1] - line.height() * 2.0 {
                         bands += 1;
                     }
-                } else if overlaps_x(line, span) && span.rect[3] <= center_y(line) {
-                    bands += 1;
                 }
             }
             bands
@@ -1426,6 +1432,28 @@ mod tests {
         ];
         classify(&mut page);
         assert_eq!(article_separators(&page), vec![320.0]);
+    }
+
+    #[test]
+    fn a_photo_caption_beside_a_full_column_does_not_reorder_columns() {
+        // A photo over columns 1-2 with its caption, column 3 full height: the flow stays
+        // left to right (col1, col2, col3) — the caption is not an article separator.
+        let line = |x0: f32, y0: f32, x1: f32, h: f32, text: &str| Line { text: text.to_string(), rect: [x0, y0, x1, y0 + h] };
+        let mut lines = Vec::new();
+        // Caption spanning columns 1-2 at the top, beside column 3's full-height text.
+        lines.push(line(35.6, 300.2, 353.2, 8.2, "caption"));
+        for i in 0..3 {
+            lines.push(line(35.6, 362.4 + i as f32 * 12.0, 207.6, 9.2, "c1"));
+        }
+        for i in 0..3 {
+            lines.push(line(219.9, 362.4 + i as f32 * 12.0, 391.8, 9.2, "c2"));
+        }
+        for i in 0..5 {
+            lines.push(line(404.1, 68.4 + i as f32 * 12.0, 576.0, 9.2, "c3"));
+        }
+        let ordered = order_lines(lines);
+        let first = |t: &str| ordered.iter().position(|l| l.text.starts_with(t)).unwrap();
+        assert!(first("c1") < first("c2") && first("c2") < first("c3"), "columns read left to right: {:?}", ordered.iter().map(|l| &l.text).collect::<Vec<_>>());
     }
 
     #[test]
