@@ -139,9 +139,23 @@ fn first_body(paragraphs: &[Paragraph]) -> Option<usize> {
 fn last_body(paragraphs: &[Paragraph]) -> Option<usize> {
     paragraphs.iter().rposition(Paragraph::is_body)
 }
-/// Which paragraphs of a page sit at the top of a column, as `spans_filtered` wants them.
+/// Which paragraphs of a page sit at the top of a column, as `spans_filtered` wants them: the
+/// first *body* paragraph of each column in reading order. A kicker or headline region at the
+/// column's top is not the place a sentence carries on — the body region below it is.
 fn boundaries(paragraphs: &[Paragraph], layout: &PageLayout) -> Vec<bool> {
-    (0..paragraphs.len()).map(|index| layout.opens_column(index)).collect()
+    let mut seen = vec![false; layout.columns.len()];
+    (0..paragraphs.len())
+        .map(|index| {
+            let column = layout.region_of(index).and_then(|region| region.column);
+            match column {
+                Some(column) if paragraphs[index].is_body() && !seen[column] => {
+                    seen[column] = true;
+                    true
+                }
+                _ => false,
+            }
+        })
+        .collect()
 }
 
 /// The sentence a paragraph belongs to: the run of `(page, paragraph index)` pairs in reading
@@ -234,6 +248,33 @@ mod tests {
         assert_eq!(layout.regions[1].column, Some(1));
         assert!(layout.opens_column(2));
         assert!(!layout.opens_column(1));
+    }
+
+    #[test]
+    fn a_column_top_is_its_first_body_paragraph_not_a_kicker() {
+        // A kicker sits at the top of the column, the body below it: the column top where a
+        // sentence from the previous column carries on is the first *body* paragraph.
+        let kicker = Paragraph { text: "KICKER".to_string(), rect: [40.0, 68.0, 120.0, 78.0], size: 10.0, line_spacing: 1.35, lines: Vec::new(), kind: crate::paragraphs::Kind::Display };
+        let body = |y: f32| Paragraph { text: "text".to_string(), rect: [40.0, y, 200.0, y + 10.0], size: 9.2, line_spacing: 1.14, lines: Vec::new(), kind: crate::paragraphs::Kind::Body };
+        let paragraphs = vec![kicker, body(351.9), body(435.9)];
+        let layout = analyze_with(&paragraphs, &[[40.0, 200.0]]);
+        assert_eq!(boundaries(&paragraphs, &layout), vec![false, true, false]);
+    }
+
+    #[test]
+    fn a_sentence_cut_at_a_column_bottom_continues_at_the_next_columns_body_top() {
+        let paragraph = |text: &str, rect: [f32; 4]| Paragraph { text: text.to_string(), rect, size: 9.2, line_spacing: 1.14, lines: Vec::new(), kind: crate::paragraphs::Kind::Body };
+        // Column 1 ends mid-sentence; column 2's first body paragraph (a kicker region sits
+        // above it) opens with a capital: at a column top the permissive rule applies.
+        let first = vec![paragraph("Ich nehme mir dann pro", [35.6, 645.9, 163.3, 718.1])];
+        let first_layout = analyze_with(&first, &[[35.6, 163.3]]);
+        let kicker = || Paragraph { text: "RUBRIK".to_string(), rect: [173.8, 68.1, 260.0, 78.1], size: 10.0, line_spacing: 1.35, lines: Vec::new(), kind: crate::paragraphs::Kind::Display };
+        // Same page, two columns: the run walks within one page across the column top.
+        let both = vec![paragraph("Ich nehme mir dann pro", [35.6, 645.9, 163.3, 718.1]), kicker(), paragraph("Person rund 15 Minuten. Beim letzten Mal.", [173.8, 351.9, 301.4, 476.6])];
+        let both_layout = analyze_with(&both, &[[35.6, 163.3], [173.8, 301.4]]);
+        let pages = [Some((both.as_slice(), &both_layout))];
+        assert_eq!(sentence_run(&pages, 0, 0), vec![(0, 0), (0, 2)]);
+        assert_eq!(sentence_run(&pages, 0, 2), vec![(0, 0), (0, 2)]);
     }
 
     #[test]

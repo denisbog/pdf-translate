@@ -199,8 +199,10 @@ fn starts_new_paragraph(current: &[Line], line: &Line, typical: f32) -> bool {
     // Two lines on the same visual line, the second continuing to the right, are one line split
     // in two (a bold run-in heading, or a line cut at a wide gap). The two must be set at the
     // same size: a rotated photo credit is a tall, narrow line *beside* a body line and must not
-    // swallow it.
-    if lh * 2.0 >= ph && ph * 2.0 >= lh && (line.rect[1] - prev.rect[1]).abs() <= lh.min(ph) * 0.5 && line.rect[0] >= prev.rect[2] - lh {
+    // swallow it. The forward gap must stay within a couple of line heights, though: a line that
+    // starts far to the right is the next column of a folded baseline (a gutter), not a
+    // continuation of this line.
+    if lh * 2.0 >= ph && ph * 2.0 >= lh && (line.rect[1] - prev.rect[1]).abs() <= lh.min(ph) * 0.5 && line.rect[0] >= prev.rect[2] - lh && line.rect[0] - prev.rect[2] <= lh.min(ph) * 2.0 {
         return false;
     }
     // Text wrapped beside a drop cap: the previous line is much taller than this one (it
