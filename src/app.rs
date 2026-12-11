@@ -119,8 +119,6 @@ pub struct Doc {
     pub card_rects: Vec<Rect>,
     /// Where the click-to-translate chip was last frame, so it stays while the pointer is on it.
     pub chip_rect: Option<Rect>,
-    /// Where the copy button was last frame, so it stays while the pointer is on it.
-    pub copy_rect: Option<Rect>,
     /// What the page box shows.
     pub page_input: String,
     /// Whether the current layout shows two pages side by side, so the page buttons move a
@@ -406,7 +404,6 @@ impl App {
                             card_rect: None,
                             card_rects: Vec::new(),
                             chip_rect: None,
-                            copy_rect: None,
                             page_input: (page.unwrap_or(0) + 1).to_string(),
                             spread: false,
                         });
@@ -459,7 +456,6 @@ impl App {
             doc.card_rect = None;
             doc.card_rects.clear();
             doc.chip_rect = None;
-            doc.copy_rect = None;
         }
         self.stages.clear();
     }
@@ -1235,21 +1231,14 @@ impl App {
                 if index == 0 && page > 0 {
                     doc.client.ensure_text(page - 1);
                 }
-                // A small copy button overlays the hovered paragraph's top corner.
-                if let Some(geom) = geoms.iter().find(|geom| geom.page == page) {
-                    if let Some(rect) = geom.paragraphs.get(index).copied() {
-                        doc.copy_rect = Some(draw_copy_button(ui, geom.column, rect, &t));
-                    }
-                }
             }
 
             // The card and the click-to-translate chip stay open while the pointer is on them;
             // the chip keeps its paragraph even where it overlaps another one.
             let over = |rect: Option<Rect>| rect.is_some_and(|rect| pointer.is_some_and(|pointer| rect.contains(pointer)));
             let over_chip = over(doc.chip_rect);
-            let over_copy = over(doc.copy_rect);
             let over_card = over(doc.card_rect);
-            if !over_chip && !over_copy {
+            if !over_chip {
                 if hovered.is_some() {
                     doc.active = hovered;
                 } else if !over_card {
@@ -1277,7 +1266,6 @@ impl App {
             doc.card_rects.clear();
             doc.card_rect = None;
             doc.chip_rect = None;
-            doc.copy_rect = None;
             if let Some((page, index)) = doc.active {
                 let paragraphs = doc.client.slots.get(page).and_then(|slot| slot.paragraphs.as_ref());
                 let paragraph = paragraphs.and_then(|paragraphs| paragraphs.get(index)).cloned();
@@ -1313,20 +1301,20 @@ impl App {
             // Clicks: a paragraph (or its chip) asks for a translation; a translated
             // paragraph opens its card again.
             let clicked = ui.input(|input| input.pointer.primary_clicked());
+            let right_clicked = ui.input(|input| input.pointer.secondary_clicked());
             let click_pos = ui.input(|input| input.pointer.interact_pos()).filter(|position| ui.rect_contains_pointer(Rect::from_min_size(*position, Vec2::splat(1.0))));
-            if clicked && !self.pan {
+            if (clicked || right_clicked) && !self.pan {
                 if let Some(position) = click_pos {
-                    let on_chip = doc.chip_rect.is_some_and(|rect| rect.contains(position));
-                    let on_copy = doc.copy_rect.is_some_and(|rect| rect.contains(position));
-                    let over_card = doc.card_rects.iter().any(|rect| rect.contains(position));
-                    if on_copy {
-                        // The copy button carries the hovered (or active) paragraph's sentence.
-                        if let Some((page, index)) = hovered.or(doc.active) {
-                            let run = sentence_run(doc, page, index);
+                    if right_clicked {
+                        // Right-click copies the sentence the paragraph belongs to.
+                        if let Some(hit) = hit_test(&geoms, &doc.client.slots, position) {
+                            let run = sentence_run(doc, hit.0, hit.1);
                             ui.ctx().copy_text(run_text(doc, &run));
                             self.toast("Copied the sentence to the clipboard");
                         }
                     } else {
+                        let on_chip = doc.chip_rect.is_some_and(|rect| rect.contains(position));
+                        let over_card = doc.card_rects.iter().any(|rect| rect.contains(position));
                         let hit = if on_chip {
                             doc.active
                         } else if over_card {
@@ -1861,23 +1849,6 @@ fn hit_test(geoms: &[PageGeom], slots: &[PageSlot], position: Pos2) -> Option<(u
 /// The small chip beside a paragraph: what a running request is doing, or the prompt to ask
 /// for one. The spinner turns only while a request is running. Returns the chip's rectangle,
 /// so a click on it is not taken for a click on the page.
-/// A small "Copy" button overlaid on the hovered paragraph's top corner; returns its rect.
-fn draw_copy_button(ui: &egui::Ui, band: Rect, paragraph: Rect, t: &Tokens) -> Rect {
-    let painter = ui.painter_at(band);
-    let galley = painter.layout_no_wrap("Copy".to_string(), theme::regular(11.0), t.text_muted);
-    let size = galley.size() + Vec2::new(CHIP_PADDING * 2.0, CHIP_PADDING * 1.2);
-    // Aligned to the right edge of the band, over the paragraph's top line.
-    let mut x = band.right() - size.x - 4.0;
-    if x < paragraph.left() + 4.0 {
-        x = paragraph.left() + 4.0;
-    }
-    let button = Rect::from_min_size(Pos2::new(x, paragraph.top() + 3.0), size);
-    painter.rect_filled(button, 6.0, t.card);
-    painter.rect_stroke(button, 6.0, Stroke::new(1.0, t.border), StrokeKind::Outside);
-    painter.galley(Pos2::new(button.left() + CHIP_PADDING, button.center().y - galley.size().y / 2.0), galley, t.text_muted);
-    button
-}
-
 fn draw_chip(ui: &egui::Ui, band: Rect, paragraph: Rect, label: &str, spinning: bool, t: &Tokens) -> Rect {
     let painter = ui.painter_at(band);
     let font = theme::regular(12.0);
