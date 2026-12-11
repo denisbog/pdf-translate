@@ -649,9 +649,46 @@ pub fn extract(page: &PageText) -> Vec<Paragraph> {
     if let Some(paragraph) = to_paragraph(current) {
         out.push(paragraph);
     }
+    merge_split_paragraphs(&mut out, &columns, typical);
     align_to_columns(&mut out, &columns);
     classify(&mut out);
     out
+}
+
+/// Re-join paragraphs that were split although they are one block: same column, same type
+/// size, a gap within the normal leading tolerance, and the same left edge. The reading-order
+/// bands can split a block that straddles a headline beside it (a teaser running past a
+/// headline in the next column); a real paragraph break carries a first-line indent or extra
+/// leading, so it is not merged.
+fn merge_split_paragraphs(paragraphs: &mut Vec<Paragraph>, columns: &[[f32; 2]], typical: f32) {
+    let mut out: Vec<Paragraph> = Vec::with_capacity(paragraphs.len());
+    for paragraph in paragraphs.drain(..) {
+        // The other half of a split block need not be adjacent in reading order (a headline in
+        // a neighbouring column can sit between the two halves), so search back for the closest
+        // paragraph that is the same block: same column, same type size, same left edge, and a
+        // vertical gap within the normal leading tolerance.
+        let candidate = out.iter().rev().position(|last| {
+            column_of_rect(last.rect, columns) == column_of_rect(paragraph.rect, columns)
+                && (paragraph.size - last.size).abs() <= last.size * 0.1
+                && {
+                    let gap = paragraph.rect[1] - last.rect[3];
+                    gap >= -last.size && gap <= (typical * 2.0).max(last.size * 0.3)
+                }
+                && (paragraph.rect[0] - last.rect[0]).abs() <= last.size
+        });
+        if let Some(offset) = candidate {
+            let index = out.len() - 1 - offset;
+            let last = &mut out[index];
+            let mut lines = std::mem::take(&mut last.lines);
+            lines.extend(paragraph.lines);
+            if let Some(merged) = to_paragraph(lines) {
+                *last = merged;
+            }
+            continue;
+        }
+        out.push(paragraph);
+    }
+    *paragraphs = out;
 }
 
 /// A paragraph's box starts at the ink of its first glyph, which jitters by a fraction of a
@@ -1322,6 +1359,37 @@ mod tests {
         let body = line(312.0, 100.0, 438.0);
         let indented = line(323.1, 110.5, 438.0);
         assert!(starts_new_paragraph(&[body], &indented, 1.3));
+    }
+
+    #[test]
+    fn a_block_split_by_a_neighbouring_headline_is_merged_again() {
+        // A teaser running past a headline in the next column can be split across reading-order
+        // bands: same column, same size, same left edge, normal gap — one paragraph again.
+        let teaser = |y0: f32, y1: f32| Paragraph {
+            text: "Plus text".to_string(),
+            rect: [26.9, y0, 182.5, y1],
+            size: 14.5,
+            line_spacing: 1.24,
+            lines: vec![Line { text: "Plus text".to_string(), rect: [26.9, y0, 182.5, y1] }],
+            kind: Kind::Display,
+        };
+        let columns = [[26.9, 200.8]];
+        let mut page = vec![teaser(167.0, 325.4), teaser(328.9, 361.4)];
+        merge_split_paragraphs(&mut page, &columns, 1.3);
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0].rect, [26.9, 167.0, 182.5, 361.4]);
+        // A real first-line indent (left edge a line height further in) is not merged.
+        let body = |x0: f32, y0: f32| Paragraph {
+            text: "text".to_string(),
+            rect: [x0, y0, 200.0, y0 + 9.2],
+            size: 9.2,
+            line_spacing: 1.14,
+            lines: vec![Line { text: "text".to_string(), rect: [x0, y0, 200.0, y0 + 9.2] }],
+            kind: Kind::Body,
+        };
+        let mut page = vec![body(35.6, 645.9), body(47.0, 656.9)];
+        merge_split_paragraphs(&mut page, &columns, 1.3);
+        assert_eq!(page.len(), 2);
     }
 
     #[test]
