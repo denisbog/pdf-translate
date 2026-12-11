@@ -189,7 +189,12 @@ fn starts_new_paragraph(current: &[Line], line: &Line, typical: f32) -> bool {
     if !(ph > 0.0 && lh > 0.0) {
         return true;
     }
-    let para_left = current.iter().map(|l| l.rect[0]).fold(f32::INFINITY, f32::min);
+    // The paragraph's left edge is its *median* line start, not the minimum: a sidebar box
+    // inset from the column has a ragged left edge (every line jitters), and the minimum would
+    // read that jitter as a first-line indent and split the box line by line.
+    let mut lefts: Vec<f32> = current.iter().map(|l| l.rect[0]).collect();
+    lefts.sort_by(f32::total_cmp);
+    let para_left = lefts[(lefts.len() - 1) / 2];
     let para_right = current.iter().map(|l| l.rect[2]).fold(f32::NEG_INFINITY, f32::max);
     // Two lines on the same visual line, the second continuing to the right, are one line split
     // in two (a bold run-in heading, or a line cut at a wide gap). The two must be set at the
@@ -205,14 +210,16 @@ fn starts_new_paragraph(current: &[Line], line: &Line, typical: f32) -> bool {
         return false;
     }
     // Extra leading between lines (a paragraph break, not a wrapped line). A small tolerance
-    // keeps a block set a hair looser than the page's median leading from breaking apart.
+    // keeps a block set a hair looser than the page's median leading from breaking apart — a
+    // sidebar box inset from the column is set slightly looser than the body and must stay one
+    // paragraph.
     let gap = line.rect[1] - prev.rect[3];
     // A line far above the one before it is a jump to another column or block, never a wrapped
     // line (the reading order goes top to bottom within a column).
     if gap < -(ph.max(lh)) {
         return true;
     }
-    if gap > (typical * 1.8).max(ph * 0.25) {
+    if gap > (typical * 2.0).max(ph * 0.3) {
         return true;
     }
     // A change of type size (a heading, a caption).
@@ -232,8 +239,9 @@ fn starts_new_paragraph(current: &[Line], line: &Line, typical: f32) -> bool {
     }
     // A line pulled out to the left of the paragraph's edge starts a new one (a new column,
     // a list). Not while the paragraph is just its indented first line: the body's first
-    // line then correctly sits to the left of that indent.
-    if current.len() >= 2 && line.rect[0] < para_left - lh * 1.2 {
+    // line then correctly sits to the left of that indent. The tolerance covers the ragged
+    // left edge of an inset box.
+    if current.len() >= 2 && line.rect[0] < para_left - lh * 1.5 {
         return true;
     }
     // No horizontal overlap with the paragraph at all.
@@ -1288,6 +1296,33 @@ mod tests {
     }
 
     #[test]
+    fn an_inset_box_with_a_ragged_left_edge_stays_one_paragraph() {
+        // A sidebar box inset from the column: every line starts a few points further right
+        // than the column margin, with a ragged left edge, and is set slightly looser than the
+        // body. It must not be split line by line — the box is one selection.
+        let line = |x0: f32, y0: f32, x1: f32| Line { text: "text".to_string(), rect: [x0, y0, x1, y0 + 9.5] };
+        let boxy = vec![
+            line(60.3, 633.7, 263.5),
+            line(52.2, 645.7, 270.4),
+            line(44.7, 657.7, 277.7),
+            line(49.5, 669.7, 274.4),
+            line(55.1, 681.7, 266.8),
+            line(47.1, 693.7, 274.8),
+        ];
+        let mut current: Vec<Line> = Vec::new();
+        for line in boxy {
+            if !current.is_empty() {
+                assert!(!starts_new_paragraph(&current, &line, 1.3), "box line at x={} split the box", line.rect[0]);
+            }
+            current.push(line);
+        }
+        // A first-line indent of a real paragraph still breaks: body at 312, first line at 323.
+        let body = line(312.0, 100.0, 438.0);
+        let indented = line(323.1, 110.5, 438.0);
+        assert!(starts_new_paragraph(&[body], &indented, 1.3));
+    }
+
+    #[test]
     fn a_rotated_credit_does_not_swallow_a_body_line() {
         let credit = Line { text: "Foto: DER SPIEGEL".to_string(), rect: [40.0, 100.0, 44.5, 206.0] };
         let body = Line { text: "Ziel: sie dazu zu bringen".to_string(), rect: [52.0, 104.0, 200.0, 113.0] };
@@ -1298,3 +1333,4 @@ mod tests {
         assert!(starts_new_paragraph(&[credit], &body, 2.0));
     }
 }
+
