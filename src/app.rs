@@ -800,6 +800,13 @@ impl App {
         let env = std::env::var_os("MISTRAL_API_KEY").is_some();
         if let Some(tail) = crate::vibe::key_tail() {
             ui.label(RichText::new(format!("Saved (…{tail})")).small().weak());
+            if ui.button("Forget API key").clicked() {
+                match crate::vibe::clear_api_key() {
+                    Ok(()) => self.toast("API key forgotten"),
+                    Err(error) => self.toast(error),
+                }
+                ui.close();
+            }
         } else if env {
             ui.label(RichText::new("Using MISTRAL_API_KEY from the environment").small().weak());
         } else {
