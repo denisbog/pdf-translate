@@ -11,6 +11,10 @@
 //!   pdf-translate --paragraphs <file.pdf> [page]
 //!   pdf-translate --translate  <file.pdf> <page> <paragraph> [target] [model]
 
+// Launch as a GUI app on Windows: no console window next to the UI when started
+// from Explorer (double-click). Has no effect on other platforms.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod app;
 mod icons;
 mod layout;
