@@ -62,8 +62,10 @@ impl Paragraph {
 }
 
 /// Whitespace-normalised text, so re-extraction with different line breaks still matches.
+/// Soft hyphens (the hyphenation marks the layout inserts at line breaks) are dropped, so a
+/// word hyphenated in one extraction and not in another still hashes the same.
 pub fn normalized(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+    text.split_whitespace().filter(|word| !word.chars().all(|c| c == '\u{00AD}')).map(|word| word.replace('\u{00AD}', "")).collect::<Vec<_>>().join(" ")
 }
 
 /// FNV-1a 64 of the normalised text, as hex. Stable across runs and toolchains.
@@ -247,9 +249,16 @@ fn starts_new_paragraph(current: &[Line], line: &Line, typical: f32) -> bool {
 /// "tens" → "wengistens"); an upper-case one is a compound whose parts are capitalised anyway
 /// ("Mega-" / "Rechenzentrum" → "Mega-Rechenzentrum"), so the hyphen stays and no space is
 /// added.
-/// Whether `out` ends on a hyphen (any of the hyphen characters the text layer can emit).
+/// The hyphen characters the text layer can emit at a line break: the ASCII hyphen, the
+/// U+2010/U+2011 hyphens, and — in this document — the soft hyphen U+00AD, which the layout
+/// inserts wherever a word is broken at the end of a line.
+fn is_hyphen(c: char) -> bool {
+    matches!(c, '-' | '‐' | '‑' | '\u{00AD}')
+}
+
+/// Whether `out` ends on a hyphen.
 fn ends_with_hyphen(out: &str) -> bool {
-    out.ends_with('-') || out.ends_with('‐') || out.ends_with('‑')
+    out.chars().last().is_some_and(is_hyphen)
 }
 
 fn join_piece(out: &mut String, piece: &str) {
@@ -257,10 +266,37 @@ fn join_piece(out: &mut String, piece: &str) {
         Some(c) if c.is_lowercase() && ends_with_hyphen(out) => {
             out.pop();
         }
-        Some(_) if ends_with_hyphen(out) => {}
+        // A capital after a hyphen is a compound broken at the break ("Mega-" /
+        // "Rechenzentrum"): keep the hyphen, no space. A soft hyphen is a pure hyphenation
+        // mark, so it is normalised to a plain hyphen.
+        Some(_) if ends_with_hyphen(out) => {
+            if out.ends_with('\u{00AD}') {
+                out.pop();
+                out.push('-');
+            }
+        }
         _ => out.push(' '),
     }
     out.push_str(piece);
+}
+
+/// Soft hyphens are hyphenation marks, not text: inside the text a soft hyphen before a
+/// lower-case letter vanishes ("Be­wegung" → "Bewegung") and before a capital it is a real
+/// compound hyphen ("Anti­Establishment" → "Anti-Establishment"). A trailing soft hyphen is
+/// kept, so the next line or paragraph can still tell a broken word from a split compound.
+fn clean_soft_hyphens(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{00AD}' && chars.peek().is_some() {
+            if chars.peek().is_some_and(|next| next.is_uppercase()) {
+                out.push('-');
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 fn join_lines(lines: &[Line]) -> String {
@@ -273,7 +309,7 @@ fn join_lines(lines: &[Line]) -> String {
             out.push_str(piece);
         }
     }
-    out
+    clean_soft_hyphens(&out)
 }
 
 fn to_paragraph(lines: Vec<Line>) -> Option<Paragraph> {
@@ -799,7 +835,7 @@ pub fn continues_into(above: &Paragraph, below: &Paragraph, options: JoinOptions
     let Some(last) = last_significant(&above.text) else {
         return false;
     };
-    if matches!(last, ',' | ';' | ':' | '-' | '‐' | '‑' | '–' | '—' | '(' | '[' | '«') {
+    if is_hyphen(last) || matches!(last, ',' | ';' | ':' | '–' | '—' | '(' | '[' | '«') {
         return true;
     }
     first_significant(&below.text).is_some_and(|first| !first.is_uppercase())
@@ -826,7 +862,7 @@ pub fn continues_at_boundary(above: &Paragraph, below: &Paragraph, options: Join
     let Some(last) = last_significant(&above.text) else {
         return false;
     };
-    matches!(last, ',' | ';' | ':' | '-' | '‐' | '‑' | '–' | '—' | '(' | '[' | '«') || last.is_alphabetic()
+    is_hyphen(last) || matches!(last, ',' | ';' | ':' | '–' | '—' | '(' | '[' | '«') || last.is_alphabetic()
 }
 
 /// Whether the sentence of `above` runs on into `below` across a **page** break.
@@ -846,7 +882,7 @@ pub fn continues_across_page(above: &Paragraph, below: &Paragraph, options: Join
     let first = first_significant(&below.text);
     let same_size = !options.font_change || same_type_size(above, below);
     match last {
-        '-' | '‐' | '‑' => first.is_some_and(|first| first.is_lowercase()) || same_size,
+        _ if is_hyphen(last) => first.is_some_and(|first| first.is_lowercase()) || same_size,
         ',' | ';' | ':' | '–' | '—' | '(' | '[' | '«' => true,
         // A word or sentence carried over the page break is set at the same size; a different
         // size is another article's text (or an advert) that merely starts lower-case by chance.
@@ -928,7 +964,7 @@ pub fn join_paragraph_text(paragraphs: &[&Paragraph]) -> String {
             join_piece(&mut out, piece);
         }
     }
-    out
+    clean_soft_hyphens(&out)
 }
 
 /// The text of a run of paragraphs translated as one.
@@ -1116,6 +1152,40 @@ mod tests {
             paragraph("Rechenzentrum im Ort. Das Projekt macht viele wütend."),
         ];
         assert_eq!(span_text(&page, (0, 1)), "Nun streitet die Gemeinde über ein geplantes Mega-Rechenzentrum im Ort. Das Projekt macht viele wütend.");
+    }
+
+    #[test]
+    fn a_soft_hyphen_at_a_page_break_joins_the_compound() {
+        // The layout emits a soft hyphen (U+00AD) wherever a word is broken at a line end:
+        // "…geplantes Mega­" at the bottom of one page, "Rechenzentrum im Ort." at the top of
+        // the next.
+        let options = JoinOptions::default();
+        let above = paragraph_at("Nun streitet die Gemeinde über ein geplantes Mega\u{00AD}", [0.0, 0.0, 100.0, 10.0], 9.2);
+        let below = paragraph_at("Rechenzentrum im Ort. Das Projekt macht viele wütend.", [0.0, 0.0, 100.0, 10.0], 9.2);
+        assert!(continues_across_page(&above, &below, options));
+        assert!(continues_at_boundary(&above, &below, options));
+        let page = vec![
+            paragraph("Nun streitet die Gemeinde über ein geplantes Mega\u{00AD}"),
+            paragraph("Rechenzentrum im Ort. Das Projekt macht viele wütend."),
+        ];
+        assert_eq!(span_text(&page, (0, 1)), "Nun streitet die Gemeinde über ein geplantes Mega-Rechenzentrum im Ort. Das Projekt macht viele wütend.");
+    }
+
+    #[test]
+    fn a_soft_hyphen_at_a_line_break_is_removed() {
+        // "Sie­ geszug" (soft hyphen at the line end) is the broken word "Siegeszug".
+        let lines = vec![
+            Line { text: "der weltweite Sie\u{00AD}".to_string(), rect: [0.0, 0.0, 100.0, 10.0] },
+            Line { text: "geszug eines rechten".to_string(), rect: [0.0, 12.0, 100.0, 22.0] },
+        ];
+        assert_eq!(join_lines(&lines), "der weltweite Siegeszug eines rechten");
+        // A soft hyphen inside the text: before a lower-case letter it vanishes, before a
+        // capital it is a real compound hyphen ("Latino­Be­wegung" → "Latino-Bewegung").
+        let lines = vec![
+            Line { text: "das Epizentrum der Latino\u{00AD}Be\u{00AD}".to_string(), rect: [0.0, 0.0, 100.0, 10.0] },
+            Line { text: "wegung in den USA".to_string(), rect: [0.0, 12.0, 100.0, 22.0] },
+        ];
+        assert_eq!(join_lines(&lines), "das Epizentrum der Latino-Bewegung in den USA");
     }
 
     #[test]
