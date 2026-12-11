@@ -130,14 +130,19 @@ fn loaded<'a>(pages: &[LoadedPage<'a>], index: usize) -> Option<(&'a [Paragraph]
     pages.get(index).copied().flatten()
 }
 
-/// The first body paragraph of a page.
-fn first_body(paragraphs: &[Paragraph]) -> Option<usize> {
-    paragraphs.iter().position(Paragraph::is_body)
+/// The first body paragraph of a page that sits in a column region — a teaser box spanning
+/// the columns at the page's edge is not where a sentence from the previous page carries on.
+fn first_body(paragraphs: &[Paragraph], layout: &PageLayout) -> Option<usize> {
+    (0..paragraphs.len()).find(|&index| {
+        paragraphs[index].is_body() && layout.region_of(index).is_some_and(|region| region.column.is_some())
+    })
 }
 
-/// The last body paragraph of a page.
-fn last_body(paragraphs: &[Paragraph]) -> Option<usize> {
-    paragraphs.iter().rposition(Paragraph::is_body)
+/// The last body paragraph of a page in a column region (see [`first_body`]).
+fn last_body(paragraphs: &[Paragraph], layout: &PageLayout) -> Option<usize> {
+    (0..paragraphs.len()).rev().find(|&index| {
+        paragraphs[index].is_body() && layout.region_of(index).is_some_and(|region| region.column.is_some())
+    })
 }
 /// Which paragraphs of a page sit at the top of a column block, as `spans_filtered` wants them:
 /// the first *body* paragraph of each region in a column. A column split by an article
@@ -194,13 +199,13 @@ pub fn sentence_run(pages: &[LoadedPage<'_>], page: usize, index: usize) -> Vec<
         if first_page == 0 {
             break;
         }
-        let Some((first_paragraphs, _)) = loaded(pages, first_page) else { break };
-        if first_body(first_paragraphs) != Some(first_index) {
+        let Some((first_paragraphs, first_layout)) = loaded(pages, first_page) else { break };
+        if first_body(first_paragraphs, first_layout) != Some(first_index) {
             break;
         }
         let previous_page = first_page - 1;
         let Some((previous_paragraphs, previous_layout)) = loaded(pages, previous_page) else { break };
-        let Some(previous_index) = last_body(previous_paragraphs) else { break };
+        let Some(previous_index) = last_body(previous_paragraphs, previous_layout) else { break };
         if !paragraphs::continues_across_page(&previous_paragraphs[previous_index], &first_paragraphs[first_index], paragraphs::JoinOptions::default()) {
             break;
         }
@@ -212,13 +217,13 @@ pub fn sentence_run(pages: &[LoadedPage<'_>], page: usize, index: usize) -> Vec<
     // Forwards across the page break: only when the run closes this page's body text.
     while run.len() < 256 {
         let &(last_page, last_index) = run.last().unwrap();
-        let Some((last_paragraphs, _)) = loaded(pages, last_page) else { break };
-        if last_body(last_paragraphs) != Some(last_index) {
+        let Some((last_paragraphs, last_layout)) = loaded(pages, last_page) else { break };
+        if last_body(last_paragraphs, last_layout) != Some(last_index) {
             break;
         }
         let next_page = last_page + 1;
         let Some((next_paragraphs, next_layout)) = loaded(pages, next_page) else { break };
-        let Some(next_index) = first_body(next_paragraphs) else { break };
+        let Some(next_index) = first_body(next_paragraphs, next_layout) else { break };
         if !paragraphs::continues_across_page(&last_paragraphs[last_index], &next_paragraphs[next_index], paragraphs::JoinOptions::default()) {
             break;
         }
@@ -300,6 +305,24 @@ mod tests {
         assert!(b[4], "the lower col3 region's first body paragraph is a column top too: {b:?}");
         let pages = [Some((paragraphs.as_slice(), &layout))];
         assert_eq!(sentence_run(&pages, 0, 3), vec![(0, 3), (0, 4)]);
+    }
+
+    #[test]
+    fn a_spanning_teaser_at_the_page_end_does_not_block_the_page_break() {
+        // The article's last body paragraph ends mid-word; a teaser box spanning the columns
+        // sits after it in reading order. The run must still cross the page break.
+        let paragraph = |text: &str, rect: [f32; 4], size: f32, kind| Paragraph { text: text.to_string(), rect, size, line_spacing: 1.14, lines: Vec::new(), kind };
+        let first = vec![
+            paragraph("Dabei hatte Klingbeil zum Amtsantritt ... zum »Investitionsminister«: Statt nur das Geld zusammenzuhalten, sol-", [404.1, 708.9, 576.8, 760.1], 9.2, crate::paragraphs::Kind::Body),
+            paragraph("Regierung Hier ein paar Nullen vergessen", [35.5, 443.1, 379.2, 466.1], 10.0, crate::paragraphs::Kind::Body),
+        ];
+        let first_layout = analyze_with(&first, &[[35.5, 207.6], [220.0, 391.9], [404.1, 576.1]]);
+        // The teaser spans both columns, so it is a spanning region after the article body.
+        assert!(first_layout.region_of(1).is_some_and(|region| region.column.is_none()));
+        let second = vec![paragraph("len die Beamten im Finanzministerium aktiv den Abfluss verplanter Mittel voranbringen. Intern betonte Klingbeil mehrfach.", [27.1, 68.4, 200.9, 141.9], 9.2, crate::paragraphs::Kind::Body)];
+        let second_layout = analyze_with(&second, &[[27.1, 200.9]]);
+        let pages = [Some((first.as_slice(), &first_layout)), Some((second.as_slice(), &second_layout))];
+        assert_eq!(sentence_run(&pages, 0, 0), vec![(0, 0), (1, 0)]);
     }
 
     #[test]
