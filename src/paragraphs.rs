@@ -714,6 +714,48 @@ fn unfinished(paragraph: &Paragraph) -> bool {
     !paragraph.text.trim().is_empty() && !ends_sentence(&paragraph.text)
 }
 
+/// The signals that decide whether a sentence runs from one paragraph into the next, on a
+/// column, page or article break. Every signal can be switched off, so a caller can relax the
+/// join (or tighten it) without changing the geometry rules.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct JoinOptions {
+    /// Sentence stoppers: a paragraph ending on `.`, `!`, `?` … (behind a closing quote or a
+    /// byline) has finished its sentence, so nothing runs on into the next paragraph.
+    pub stoppers: bool,
+    /// Font change: the two paragraphs are set at the same type size, or the run breaks — the
+    /// next block is a deck or a new article in another size, not the tail of the sentence.
+    pub font_change: bool,
+    /// Extra space: the vertical gap between the two paragraphs is no wider than a normal
+    /// leading step, or the run breaks — the paragraph below is a new paragraph set apart by
+    /// extra leading, not the wrapped tail of the one above. Only meaningful within a page,
+    /// where the two boxes share a column.
+    pub space: bool,
+}
+
+impl Default for JoinOptions {
+    fn default() -> Self {
+        JoinOptions { stoppers: true, font_change: true, space: true }
+    }
+}
+
+/// Whether two paragraphs are set at the same type size (within the page-break tolerance).
+fn same_type_size(above: &Paragraph, below: &Paragraph) -> bool {
+    (below.size - above.size).abs() <= above.size * 0.08
+}
+
+/// The vertical gap between two paragraphs of one page, in points (negative when the boxes
+/// overlap, as after a column fold).
+fn gap_between(above: &Paragraph, below: &Paragraph) -> f32 {
+    below.rect[1] - above.rect[3]
+}
+
+/// Whether the gap between two paragraphs of one page carries extra leading: clearly wider
+/// than the normal leading step of the paragraph above.
+fn extra_space(above: &Paragraph, below: &Paragraph) -> bool {
+    let normal = above.size * (above.line_spacing - 1.0).max(0.3);
+    gap_between(above, below) > normal * 1.6
+}
+
 /// Whether the sentence of `above` runs on into `below`, two paragraphs adjacent in reading
 /// order (the paragraph below, the top of the next column, or the top of the next page).
 ///
@@ -721,8 +763,17 @@ fn unfinished(paragraph: &Paragraph) -> bool {
 /// lower-case (or caseless, as in CJK) word is only taken for a cut when `below` opens
 /// mid-sentence too: a heading carries no full stop either, but the body under it starts a new
 /// sentence with a capital.
-pub fn continues_into(above: &Paragraph, below: &Paragraph) -> bool {
-    if !unfinished(above) {
+///
+/// `options` switches the extra signals: the sentence stoppers, a font change between the
+/// paragraphs, and extra leading in the gap between them.
+pub fn continues_into(above: &Paragraph, below: &Paragraph, options: JoinOptions) -> bool {
+    if options.stoppers && !unfinished(above) {
+        return false;
+    }
+    if options.font_change && !same_type_size(above, below) {
+        return false;
+    }
+    if options.space && extra_space(above, below) {
         return false;
     }
     let Some(last) = last_significant(&above.text) else {
@@ -741,8 +792,15 @@ pub fn continues_into(above: &Paragraph, below: &Paragraph) -> bool {
 /// carries on at the next column's top even when its next word is a name that begins with a
 /// capital. The heading case is only a risk *within* a column, where the next paragraph after a
 /// title starts a new sentence — at a column top the text is the tail of the column before.
-pub fn continues_at_boundary(above: &Paragraph, below: &Paragraph) -> bool {
-    if !unfinished(above) || below.text.trim().is_empty() {
+///
+/// A font change at the column top still breaks the run: a deck or the standfirst of a new
+/// article that begins the column is set in another size, and it is not the tail of the
+/// sentence the column before was cut on.
+pub fn continues_at_boundary(above: &Paragraph, below: &Paragraph, options: JoinOptions) -> bool {
+    if options.stoppers && !unfinished(above) || below.text.trim().is_empty() {
+        return false;
+    }
+    if options.font_change && !same_type_size(above, below) {
         return false;
     }
     let Some(last) = last_significant(&above.text) else {
@@ -758,15 +816,15 @@ pub fn continues_at_boundary(above: &Paragraph, below: &Paragraph) -> bool {
 /// so the case alone cannot decide. A bigger size is a new article's standfirst or an advert
 /// (`Als Einzelheft oder im Abo…`, `Sicherheit Wie der Wiener…`) and is rejected. A clause cut at
 /// a comma, dash or colon is taken for a continuation whatever follows.
-pub fn continues_across_page(above: &Paragraph, below: &Paragraph) -> bool {
-    if !unfinished(above) || below.text.trim().is_empty() {
+pub fn continues_across_page(above: &Paragraph, below: &Paragraph, options: JoinOptions) -> bool {
+    if (options.stoppers && !unfinished(above)) || below.text.trim().is_empty() {
         return false;
     }
     let Some(last) = last_significant(&above.text) else {
         return false;
     };
     let first = first_significant(&below.text);
-    let same_size = (below.size - above.size).abs() <= above.size * 0.08;
+    let same_size = !options.font_change || same_type_size(above, below);
     match last {
         '-' | '‐' => first.is_some_and(|first| first.is_lowercase()) || same_size,
         ',' | ';' | ':' | '–' | '—' | '(' | '[' | '«' => true,
@@ -783,9 +841,10 @@ pub fn continues_across_page(above: &Paragraph, below: &Paragraph) -> bool {
 ///
 /// `boundary[i]` marks a paragraph that sits at the top of a column: the step into it uses the
 /// column-break rule, which lets a name that begins with a capital continue the sentence.
-pub fn spans_filtered(paragraphs: &[Paragraph], keep: &[bool], boundary: &[bool]) -> Vec<(usize, usize)> {
+/// `options` carries the signals (sentence stoppers, font change, extra space) each step uses.
+pub fn spans_filtered(paragraphs: &[Paragraph], keep: &[bool], boundary: &[bool], options: JoinOptions) -> Vec<(usize, usize)> {
     let selected: Vec<usize> = (0..paragraphs.len()).filter(|index| keep.get(*index).copied().unwrap_or(false)).collect();
-    let runs = spans_of(paragraphs, &selected, boundary);
+    let runs = spans_of(paragraphs, &selected, boundary, options);
     let mut spans: Vec<(usize, usize)> = (0..paragraphs.len()).map(|index| (index, index)).collect();
     for (slot, &index) in selected.iter().enumerate() {
         spans[index] = runs[slot];
@@ -794,7 +853,7 @@ pub fn spans_filtered(paragraphs: &[Paragraph], keep: &[bool], boundary: &[bool]
 }
 
 /// The runs over a selected sequence of paragraphs, as `(first, last)` paragraph indices.
-fn spans_of(paragraphs: &[Paragraph], selected: &[usize], boundary: &[bool]) -> Vec<(usize, usize)> {
+fn spans_of(paragraphs: &[Paragraph], selected: &[usize], boundary: &[bool], options: JoinOptions) -> Vec<(usize, usize)> {
     let count = selected.len();
     let mut runs: Vec<(usize, usize)> = (0..count).map(|slot| (selected[slot], selected[slot])).collect();
     let runs_on: Vec<bool> = (0..count)
@@ -802,10 +861,15 @@ fn spans_of(paragraphs: &[Paragraph], selected: &[usize], boundary: &[bool]) -> 
             slot + 1 < count && {
                 let above = &paragraphs[selected[slot]];
                 let below = &paragraphs[selected[slot + 1]];
+                // The extra-space signal only reads a gap between two *adjacent* paragraphs:
+                // when a caption or a figure is stepped over, the gap spans that figure and
+                // says nothing about the two body fragments.
+                let adjacent = selected[slot + 1] == selected[slot] + 1;
+                let step = if adjacent { options } else { JoinOptions { space: false, ..options } };
                 if boundary.get(selected[slot + 1]).copied().unwrap_or(false) {
-                    continues_at_boundary(above, below)
+                    continues_at_boundary(above, below, step)
                 } else {
-                    continues_into(above, below)
+                    continues_into(above, below, step)
                 }
             }
         })
@@ -871,7 +935,7 @@ mod tests {
 
     /// The page's runs with nothing filtered out, as the sentence tests want.
     fn spans(paragraphs: &[Paragraph]) -> Vec<(usize, usize)> {
-        spans_filtered(paragraphs, &vec![true; paragraphs.len()], &vec![false; paragraphs.len()])
+        spans_filtered(paragraphs, &vec![true; paragraphs.len()], &vec![false; paragraphs.len()], JoinOptions::default())
     }
 
     #[test]
@@ -891,7 +955,7 @@ mod tests {
         assert_eq!(page[2].kind, Kind::Body);
         assert_eq!(page[3].kind, Kind::Display);
         // A caption between two body fragments of one sentence does not break the run.
-        let spans = spans_filtered(&page, &body_mask(&page), &vec![false; page.len()]);
+        let spans = spans_filtered(&page, &body_mask(&page), &vec![false; page.len()], JoinOptions::default());
         assert_eq!(spans, vec![(0, 2), (1, 1), (0, 2), (3, 3)]);
     }
 
@@ -911,20 +975,21 @@ mod tests {
 
     #[test]
     fn an_advertisement_is_not_a_page_continuation() {
+        let options = JoinOptions::default();
         let article = |text: &str| paragraph_at(text, [0.0, 0.0, 100.0, 10.0], 9.2);
         let cut = article("in schweren Fällen wengis-");
         // A page that opens an advert or a new article is set larger: not the tail of the cut word.
-        assert!(!continues_across_page(&cut, &paragraph_at("Als Einzelheft oder im Abo erhältlich", [0.0, 0.0, 100.0, 14.0], 12.9)));
-        assert!(!continues_across_page(&cut, &paragraph_at("Sicherheit zuerst.", [0.0, 0.0, 100.0, 11.0], 10.0)));
-        assert!(continues_across_page(&cut, &article("tens weiter.")));
+        assert!(!continues_across_page(&cut, &paragraph_at("Als Einzelheft oder im Abo erhältlich", [0.0, 0.0, 100.0, 14.0], 12.9), options));
+        assert!(!continues_across_page(&cut, &paragraph_at("Sicherheit zuerst.", [0.0, 0.0, 100.0, 11.0], 10.0), options));
+        assert!(continues_across_page(&cut, &article("tens weiter."), options));
         // A capitalised German noun at the same size carries the sentence on across the page.
-        assert!(continues_across_page(&article("mit der Benhamous Frau um ein paar"), &article("Ecken verbandelt sein soll.")));
+        assert!(continues_across_page(&article("mit der Benhamous Frau um ein paar"), &article("Ecken verbandelt sein soll."), options));
         // A clause cut at a comma still carries on whatever the next page opens with.
-        assert!(continues_across_page(&article("wie folgt,"), &article("Ecken zuerst.")));
+        assert!(continues_across_page(&article("wie folgt,"), &article("Ecken zuerst."), options));
         // A lower-case opening only continues the sentence at the same type size; a different
         // size is another article (or the line under an advert) that happens to start lower-case.
-        assert!(continues_across_page(&article("Am Ende der Geschichte"), &article("geschuetzte Stadtsilhouette")));
-        assert!(!continues_across_page(&article("Am Ende der Geschichte"), &paragraph_at("geschuetzte Stadtsilhouette", [0.0, 0.0, 100.0, 14.0], 12.9)));
+        assert!(continues_across_page(&article("Am Ende der Geschichte"), &article("geschuetzte Stadtsilhouette"), options));
+        assert!(!continues_across_page(&article("Am Ende der Geschichte"), &paragraph_at("geschuetzte Stadtsilhouette", [0.0, 0.0, 100.0, 14.0], 12.9), options));
     }
 
     #[test]
@@ -964,15 +1029,57 @@ mod tests {
 
     #[test]
     fn a_column_break_takes_a_capital_next_word() {
+        let options = JoinOptions::default();
         let above = paragraph("The sentence is cut here");
         let below = paragraph("Müller carries on.");
         // Within one column this is read as a title and a new sentence …
-        assert!(!continues_into(&above, &below));
+        assert!(!continues_into(&above, &below, options));
         // … but at a column top it is the tail of the sentence the column before was cut on.
-        assert!(continues_at_boundary(&above, &below));
-        assert!(!continues_at_boundary(&paragraph("A finished sentence."), &below));
+        assert!(continues_at_boundary(&above, &below, options));
+        assert!(!continues_at_boundary(&paragraph("A finished sentence."), &below, options));
     }
 
+
+    #[test]
+    fn the_sentence_stoppers_are_an_option() {
+        let above = paragraph("A finished sentence.");
+        let below = paragraph("and a lower-case tail");
+        // With the stoppers on, a full stop closes the sentence …
+        assert!(!continues_into(&above, &below, JoinOptions::default()));
+        // … and with them off, the lower-case opening alone carries the run on.
+        let relaxed = JoinOptions { stoppers: false, ..JoinOptions::default() };
+        assert!(continues_into(&above, &below, relaxed));
+    }
+
+    #[test]
+    fn a_font_change_breaks_the_run() {
+        let options = JoinOptions::default();
+        let above = paragraph_at("the sentence is cut", [40.0, 100.0, 200.0, 110.0], 9.2);
+        // Within a page, a paragraph set in another size is a deck, not the tail.
+        let resized = paragraph_at("and carries on", [40.0, 113.0, 200.0, 123.0], 11.0);
+        assert!(!continues_into(&above, &resized, options));
+        // At a column top, a new article's standfirst in a larger size is not the continuation.
+        let deck = paragraph_at("Ecken verbandelt sein soll.", [0.0, 0.0, 100.0, 10.0], 12.9);
+        assert!(!continues_at_boundary(&above, &deck, options));
+        // With the font-change signal off, the column-top rule applies again.
+        let relaxed = JoinOptions { font_change: false, ..JoinOptions::default() };
+        assert!(continues_at_boundary(&above, &deck, relaxed));
+    }
+
+    #[test]
+    fn extra_space_breaks_the_run_within_a_page() {
+        let options = JoinOptions::default();
+        let above = paragraph_at("the sentence is cut", [40.0, 100.0, 200.0, 110.0], 9.2);
+        // Normal leading between the paragraphs: the sentence carries on.
+        let tight = paragraph_at("and carries on", [40.0, 113.0, 200.0, 123.0], 9.2);
+        assert!(continues_into(&above, &tight, options));
+        // A wide gap (extra leading) before the next paragraph: a new paragraph, not a tail.
+        let spaced = paragraph_at("and carries on", [40.0, 130.0, 200.0, 140.0], 9.2);
+        assert!(!continues_into(&above, &spaced, options));
+        // With the space signal off, the text alone decides again.
+        let relaxed = JoinOptions { space: false, ..JoinOptions::default() };
+        assert!(continues_into(&above, &spaced, relaxed));
+    }
 
     #[test]
     fn a_word_broken_over_the_break_is_rejoined() {

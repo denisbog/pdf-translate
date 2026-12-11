@@ -155,7 +155,9 @@ fn boundaries(paragraphs: &[Paragraph], layout: &PageLayout) -> Vec<bool> {
 /// Within a page a step onto a column top uses the permissive rule (a name that begins with a
 /// capital may carry the sentence on). Across a page break the text must read on by itself — a
 /// lower-case open or a comma, dash or colon — because a capital at the top of a new page is
-/// usually the deck of the next article, not the tail of this one.
+/// usually the deck of the next article, not the tail of this one. Every step also respects the
+/// [`paragraphs::JoinOptions`] signals: a sentence stopper closes the run, a font change or (within
+/// a page) extra leading between the paragraphs breaks it.
 pub fn sentence_run(pages: &[LoadedPage<'_>], page: usize, index: usize) -> Vec<(usize, usize)> {
     let Some((paragraphs, layout)) = loaded(pages, page) else { return vec![(page, index)] };
     if index >= paragraphs.len() {
@@ -169,7 +171,7 @@ pub fn sentence_run(pages: &[LoadedPage<'_>], page: usize, index: usize) -> Vec<
         // A caption or a line of display type is a run of its own.
         return vec![(page, index)];
     }
-    let (start, end) = paragraphs::spans_filtered(paragraphs, &mask, &boundaries(paragraphs, layout))[index];
+    let (start, end) = paragraphs::spans_filtered(paragraphs, &mask, &boundaries(paragraphs, layout), paragraphs::JoinOptions::default())[index];
     let mut run: Vec<(usize, usize)> = (start..=end).filter(|slot| mask[*slot]).map(|index| (page, index)).collect();
     // Backwards across the page break: only when the run opens this page's body text.
     while run.len() < 256 {
@@ -184,11 +186,11 @@ pub fn sentence_run(pages: &[LoadedPage<'_>], page: usize, index: usize) -> Vec<
         let previous_page = first_page - 1;
         let Some((previous_paragraphs, previous_layout)) = loaded(pages, previous_page) else { break };
         let Some(previous_index) = last_body(previous_paragraphs) else { break };
-        if !paragraphs::continues_across_page(&previous_paragraphs[previous_index], &first_paragraphs[first_index]) {
+        if !paragraphs::continues_across_page(&previous_paragraphs[previous_index], &first_paragraphs[first_index], paragraphs::JoinOptions::default()) {
             break;
         }
         let previous_mask = paragraphs::body_mask(previous_paragraphs);
-        let (previous_start, _) = paragraphs::spans_filtered(previous_paragraphs, &previous_mask, &boundaries(previous_paragraphs, previous_layout))[previous_index];
+        let (previous_start, _) = paragraphs::spans_filtered(previous_paragraphs, &previous_mask, &boundaries(previous_paragraphs, previous_layout), paragraphs::JoinOptions::default())[previous_index];
         let addition: Vec<(usize, usize)> = (previous_start..=previous_index).filter(|slot| previous_mask[*slot]).map(|index| (previous_page, index)).collect();
         run.splice(0..0, addition);
     }
@@ -202,11 +204,11 @@ pub fn sentence_run(pages: &[LoadedPage<'_>], page: usize, index: usize) -> Vec<
         let next_page = last_page + 1;
         let Some((next_paragraphs, next_layout)) = loaded(pages, next_page) else { break };
         let Some(next_index) = first_body(next_paragraphs) else { break };
-        if !paragraphs::continues_across_page(&last_paragraphs[last_index], &next_paragraphs[next_index]) {
+        if !paragraphs::continues_across_page(&last_paragraphs[last_index], &next_paragraphs[next_index], paragraphs::JoinOptions::default()) {
             break;
         }
         let next_mask = paragraphs::body_mask(next_paragraphs);
-        let (_, next_end) = paragraphs::spans_filtered(next_paragraphs, &next_mask, &boundaries(next_paragraphs, next_layout))[next_index];
+        let (_, next_end) = paragraphs::spans_filtered(next_paragraphs, &next_mask, &boundaries(next_paragraphs, next_layout), paragraphs::JoinOptions::default())[next_index];
         let addition: Vec<(usize, usize)> = (next_index..=next_end).filter(|slot| next_mask[*slot]).map(|index| (next_page, index)).collect();
         run.extend(addition);
     }
