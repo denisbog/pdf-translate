@@ -498,6 +498,11 @@ fn overlaps_x(a: &Line, b: &Line) -> bool {
     a.rect[2].min(b.rect[2]) - a.rect[0].max(b.rect[0]) > 0.0
 }
 
+/// Whether a line's box reaches into a column at all.
+fn line_overlaps_column(line: &Line, column: &[f32; 2]) -> bool {
+    line.rect[2].min(column[1]) - line.rect[0].max(column[0]) > 0.0
+}
+
 /// Vertical centre of a line.
 fn center_y(line: &Line) -> f32 {
     (line.rect[1] + line.rect[3]) / 2.0
@@ -507,9 +512,11 @@ fn center_y(line: &Line) -> f32 {
 /// whose columns were folded into one block, it emits them baseline by baseline (left,
 /// right, left, right…), which would fuse two columns into a single paragraph.
 ///
-/// Lines are read column by column, top to bottom. A line that spans several columns (a
-/// headline, a caption) only separates the columns it actually covers: a column beside it
-/// keeps flowing, so an article that runs past a headline stays one paragraph.
+/// Lines are read column by column, top to bottom. A line that spans several columns separates
+/// the columns below it: a headline-sized one (a headline, a pull quote) separates *every*
+/// column, so the article under it is read as one block and never interleaves with the article
+/// above; a caption-sized one only separates the columns its box actually covers, so a column
+/// beside a figure caption keeps flowing.
 pub fn order_lines(lines: Vec<Line>) -> Vec<Line> {
     let count = lines.len();
     if count < 4 {
@@ -525,33 +532,53 @@ pub fn order_lines(lines: Vec<Line>) -> Vec<Line> {
     let separator: Vec<bool> = column_of.iter().map(Option::is_none).collect();
     let spanning: Vec<usize> = (0..count).filter(|index| separator[*index]).collect();
 
+    // A line set in headline type (much taller than the page's usual line) starts a new block:
+    // two stacked articles must not interleave column by column, so a headline pushes every
+    // line below it into a later band — even in columns its box does not cover (a headline is
+    // often indented, so its box can sit mostly in one column). A caption-sized spanning line
+    // only separates the columns its box actually covers, so a column beside a figure caption
+    // keeps flowing.
+    let mut heights: Vec<f32> = lines.iter().map(Line::height).collect();
+    heights.sort_by(f32::total_cmp);
+    let typical_height = heights[heights.len() / 2].max(0.1);
+    let headline = |index: usize| lines[index].height() > typical_height * 1.5;
+    let covers_two = |index: usize| columns.iter().filter(|column| line_overlaps_column(&lines[index], column)).count() >= 2;
+    let blocker = |index: usize| headline(index) && (separator[index] || covers_two(index));
+    let blockers: Vec<usize> = (0..count).filter(|index| blocker(*index)).collect();
+
     // A spanning line in the top band of the page (a headline or standfirst over the columns)
     // opens the page: it separates *every* column, because the text beside it belongs to the
-    // article under it, not before it. A mid-page spanning line only separates the columns its
-    // box actually covers, so a column beside it keeps flowing.
+    // article under it, not before it.
     let top = lines.iter().map(|line| line.rect[1]).fold(f32::INFINITY, f32::min);
     let bottom = lines.iter().map(|line| line.rect[3]).fold(f32::NEG_INFINITY, f32::max);
     let header = |index: usize| separator[index] && lines[index].rect[1] <= top + (bottom - top) * 0.15;
     let band_of: Vec<usize> = (0..count)
         .map(|index| {
             let line = &lines[index];
-            spanning
-                .iter()
-                .filter(|other| {
-                    let other = **other;
-                    if other == index {
-                        return false;
+            let mut bands = 0;
+            for other in spanning.iter().chain(blockers.iter()) {
+                let other = *other;
+                if other == index {
+                    continue;
+                }
+                let span = &lines[other];
+                if header(other) {
+                    // Never push another separator: a headline and the standfirst under it
+                    // belong together, ahead of the columns.
+                    if !separator[index] {
+                        bands += 1;
                     }
-                    let span = &lines[other];
-                    if header(other) {
-                        // Never push another separator: a headline and the standfirst under it
-                        // belong together, ahead of the columns.
-                        !separator[index]
-                    } else {
-                        overlaps_x(line, span) && span.rect[3] <= center_y(line)
+                } else if blocker(other) {
+                    // Below the headline (a line may start a hair above it, beside its first
+                    // line) every column opens a new block.
+                    if line.rect[1] >= span.rect[1] - line.height() * 2.0 {
+                        bands += 1;
                     }
-                })
-                .count()
+                } else if overlaps_x(line, span) && span.rect[3] <= center_y(line) {
+                    bands += 1;
+                }
+            }
+            bands
         })
         .collect();
     let bands = band_of.iter().copied().max().map_or(0, |max| max + 1);
@@ -1233,6 +1260,31 @@ mod tests {
         assert_eq!(ordered[1].text, "c1");
         assert_eq!(ordered[4].text, "c2");
         assert_eq!(ordered[7].text, "c3");
+    }
+
+    #[test]
+    fn stacked_articles_do_not_interleave() {
+        // Two articles stacked on one page: the Bremen article over columns 2-3 under its
+        // headline, the Militar article across all three columns under its headline (which is
+        // indented, so its box sits mostly in column 2). The Militar body must be read as one
+        // block after the Bremen body, not interleaved column by column.
+        let line = |x0: f32, y0: f32, x1: f32, h: f32, text: &str| Line { text: text.to_string(), rect: [x0, y0, x1, y0 + h] };
+        let mut lines = Vec::new();
+        lines.push(line(27.0, 68.0, 200.0, 10.0, "teaser"));
+        // Bremen: headline over columns 2-3, body in both columns.
+        lines.push(line(254.5, 346.0, 522.2, 18.0, "bremen-headline"));
+        lines.push(line(211.4, 383.0, 385.1, 10.0, "b2"));
+        lines.push(line(395.6, 383.0, 569.4, 10.0, "b3"));
+        // Militar: indented headline reaching into columns 1-2, body in all three columns.
+        lines.push(line(130.5, 598.0, 277.7, 18.0, "militar-headline"));
+        lines.push(line(26.9, 635.0, 200.8, 10.0, "m1"));
+        lines.push(line(211.4, 635.0, 385.1, 10.0, "m2"));
+        lines.push(line(395.6, 582.0, 567.9, 10.0, "m3"));
+        let ordered = order_lines(lines);
+        let texts: Vec<&str> = ordered.iter().map(|line| line.text.as_str()).collect();
+        let pos = |text: &str| texts.iter().position(|t| *t == text).unwrap();
+        assert!(pos("b2") < pos("b3"), "Bremen body reads column by column: {texts:?}");
+        assert!(pos("b3") < pos("m1") && pos("m1") < pos("m2") && pos("m2") < pos("m3"), "the article below the headline is one block: {texts:?}");
     }
 
     #[test]
