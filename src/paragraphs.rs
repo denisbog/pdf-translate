@@ -665,16 +665,22 @@ fn merge_split_paragraphs(paragraphs: &mut Vec<Paragraph>, columns: &[[f32; 2]],
     for paragraph in paragraphs.drain(..) {
         // The other half of a split block need not be adjacent in reading order (a headline in
         // a neighbouring column can sit between the two halves), so search back for the closest
-        // paragraph that is the same block: same column, same type size, same left edge, and a
-        // vertical gap within the normal leading tolerance.
+        // paragraph that is the same block: same column, same type size, a vertical gap within
+        // the normal leading tolerance, and no first-line indent — the fragment's first line
+        // starts at the block's left edge, while a new paragraph's first line is indented
+        // (its union box hides that, so compare the lines, not the rects).
+        let first_left = paragraph.lines.first().map_or(paragraph.rect[0], |line| line.rect[0]);
         let candidate = out.iter().rev().position(|last| {
+            let mut lefts: Vec<f32> = last.lines.iter().map(|line| line.rect[0]).collect();
+            lefts.sort_by(f32::total_cmp);
+            let block_left = lefts.get((lefts.len() - 1) / 2).copied().unwrap_or(last.rect[0]);
             column_of_rect(last.rect, columns) == column_of_rect(paragraph.rect, columns)
                 && (paragraph.size - last.size).abs() <= last.size * 0.1
                 && {
                     let gap = paragraph.rect[1] - last.rect[3];
                     gap >= -last.size && gap <= (typical * 2.0).max(last.size * 0.3)
                 }
-                && (paragraph.rect[0] - last.rect[0]).abs() <= last.size
+                && (first_left - block_left).abs() <= last.size
         });
         if let Some(offset) = candidate {
             let index = out.len() - 1 - offset;
@@ -1388,6 +1394,14 @@ mod tests {
             kind: Kind::Body,
         };
         let mut page = vec![body(35.6, 645.9), body(47.0, 656.9)];
+        merge_split_paragraphs(&mut page, &columns, 1.3);
+        assert_eq!(page.len(), 2);
+        // A new paragraph whose first line is indented is not merged either — its union box
+        // still starts at the block's left edge, so the first line's edge is what counts.
+        let line = |x0: f32, y0: f32| Line { text: "text".to_string(), rect: [x0, y0, 200.0, y0 + 9.2] };
+        let previous = Paragraph { text: "a".to_string(), rect: [27.1, 100.0, 200.0, 109.2], size: 9.2, line_spacing: 1.14, lines: vec![line(27.1, 100.0)], kind: Kind::Body };
+        let indented = Paragraph { text: "b".to_string(), rect: [27.1, 110.5, 200.0, 129.9], size: 9.2, line_spacing: 1.14, lines: vec![line(38.2, 110.5), line(27.1, 120.7)], kind: Kind::Body };
+        let mut page = vec![previous, indented];
         merge_split_paragraphs(&mut page, &columns, 1.3);
         assert_eq!(page.len(), 2);
     }
