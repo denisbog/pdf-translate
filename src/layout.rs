@@ -139,23 +139,24 @@ fn first_body(paragraphs: &[Paragraph]) -> Option<usize> {
 fn last_body(paragraphs: &[Paragraph]) -> Option<usize> {
     paragraphs.iter().rposition(Paragraph::is_body)
 }
-/// Which paragraphs of a page sit at the top of a column, as `spans_filtered` wants them: the
-/// first *body* paragraph of each column in reading order. A kicker or headline region at the
-/// column's top is not the place a sentence carries on — the body region below it is.
+/// Which paragraphs of a page sit at the top of a column block, as `spans_filtered` wants them:
+/// the first *body* paragraph of each region in a column. A column split by an article
+/// separator (a spanning headline) into two regions has a column top at each region, since a
+/// sentence cut at the previous column's bottom carries on there. A kicker or headline at a
+/// region's start is not the place a sentence carries on — the first body paragraph below it is.
 fn boundaries(paragraphs: &[Paragraph], layout: &PageLayout) -> Vec<bool> {
-    let mut seen = vec![false; layout.columns.len()];
-    (0..paragraphs.len())
-        .map(|index| {
-            let column = layout.region_of(index).and_then(|region| region.column);
-            match column {
-                Some(column) if paragraphs[index].is_body() && !seen[column] => {
-                    seen[column] = true;
-                    true
+    let mut out = vec![false; paragraphs.len()];
+    for region in &layout.regions {
+        if region.column.is_some() {
+            for index in region.paragraphs.clone() {
+                if paragraphs.get(index).is_some_and(Paragraph::is_body) {
+                    out[index] = true;
+                    break;
                 }
-                _ => false,
             }
-        })
-        .collect()
+        }
+    }
+    out
 }
 
 /// The sentence a paragraph belongs to: the run of `(page, paragraph index)` pairs in reading
@@ -275,6 +276,30 @@ mod tests {
         let pages = [Some((both.as_slice(), &both_layout))];
         assert_eq!(sentence_run(&pages, 0, 0), vec![(0, 0), (0, 2)]);
         assert_eq!(sentence_run(&pages, 0, 2), vec![(0, 0), (0, 2)]);
+    }
+
+    #[test]
+    fn a_column_split_by_a_headline_has_a_column_top_at_each_region() {
+        // Column 3's text is split by a spanning headline into two regions; a sentence cut at
+        // column 2's bottom carries on at the lower region's top, so that paragraph is a
+        // column top too.
+        let kicker = || Paragraph { text: "K".to_string(), rect: [404.1, 68.4, 460.0, 78.4], size: 10.0, line_spacing: 1.35, lines: Vec::new(), kind: crate::paragraphs::Kind::Display };
+        let body = |text: &str, rect: [f32; 4]| Paragraph { text: text.to_string(), rect, size: 9.2, line_spacing: 1.14, lines: Vec::new(), kind: crate::paragraphs::Kind::Body };
+        let headline = Paragraph { text: "Headline".to_string(), rect: [35.5, 381.3, 310.3, 406.3], size: 25.0, line_spacing: 1.35, lines: Vec::new(), kind: crate::paragraphs::Kind::Display };
+        let paragraphs = vec![
+            body("upper col3 text.", [404.1, 100.0, 577.0, 130.0]),
+            headline,
+            body("col1 body.", [35.5, 509.4, 209.4, 560.0]),
+            body("col2 bottom ends with damit", [220.0, 719.4, 392.0, 760.1]),
+            body("Jeder weitere Fehler.", [404.1, 414.9, 577.9, 450.0]),
+        ];
+        let columns = [[35.5, 207.6], [220.0, 391.9], [404.1, 576.1]];
+        let layout = analyze_with(&paragraphs, &columns);
+        let b = boundaries(&paragraphs, &layout);
+        assert!(b[3], "col2 bottom is a column top: {b:?}");
+        assert!(b[4], "the lower col3 region's first body paragraph is a column top too: {b:?}");
+        let pages = [Some((paragraphs.as_slice(), &layout))];
+        assert_eq!(sentence_run(&pages, 0, 3), vec![(0, 3), (0, 4)]);
     }
 
     #[test]
