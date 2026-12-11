@@ -588,8 +588,19 @@ pub fn order_lines(lines: Vec<Line>) -> Vec<Line> {
                     }
                 } else if blocker(other) {
                     // Below the headline (a line may start a hair above it, beside its first
-                    // line) every column opens a new block.
-                    if line.rect[1] >= span.rect[1] - line.height() * 2.0 {
+                    // line) every column opens a new block — but only when the headline's
+                    // columns carry body text above it, i.e. a second article is stacked under
+                    // it. With only a kicker or a photo above, the headline tops its own
+                    // columns and the flow stays plain left-to-right.
+                    let splits = columns.iter().enumerate().any(|(column, _)| {
+                        line_overlaps_column(span, &columns[column])
+                            && lines.iter().enumerate().any(|(j, l)| {
+                                // Body text above the headline, below the page's top band (the
+                                // running head and folio there are furniture, not an article).
+                                j != other && column_of[j] == Some(column) && l.rect[3] <= span.rect[1] && l.rect[1] > top + (bottom - top) * 0.15 && l.height() >= typical_height
+                            })
+                    });
+                    if splits && line.rect[1] >= span.rect[1] - line.height() * 2.0 {
                         bands += 1;
                     }
                 }
@@ -1339,16 +1350,26 @@ mod tests {
         // block after the Bremen body, not interleaved column by column.
         let line = |x0: f32, y0: f32, x1: f32, h: f32, text: &str| Line { text: text.to_string(), rect: [x0, y0, x1, y0 + h] };
         let mut lines = Vec::new();
-        lines.push(line(27.0, 68.0, 200.0, 10.0, "teaser"));
+        lines.push(line(27.0, 34.0, 90.0, 10.0, "folio"));
+        // A teaser block above the second headline, below the page's top band.
+        for i in 0..3 {
+            lines.push(line(27.0, 200.0 + i as f32 * 12.0, 200.0, 10.0, "teaser"));
+        }
         // Bremen: headline over columns 2-3, body in both columns.
         lines.push(line(254.5, 346.0, 522.2, 18.0, "bremen-headline"));
-        lines.push(line(211.4, 383.0, 385.1, 10.0, "b2"));
-        lines.push(line(395.6, 383.0, 569.4, 10.0, "b3"));
+        for i in 0..3 {
+            lines.push(line(211.4, 383.0 + i as f32 * 12.0, 385.1, 10.0, "b2"));
+        }
+        for i in 0..3 {
+            lines.push(line(395.6, 383.0 + i as f32 * 12.0, 569.4, 10.0, "b3"));
+        }
         // Militar: indented headline reaching into columns 1-2, body in all three columns.
         lines.push(line(130.5, 598.0, 277.7, 18.0, "militar-headline"));
-        lines.push(line(26.9, 635.0, 200.8, 10.0, "m1"));
-        lines.push(line(211.4, 635.0, 385.1, 10.0, "m2"));
-        lines.push(line(395.6, 582.0, 567.9, 10.0, "m3"));
+        for i in 0..3 {
+            lines.push(line(26.9, 635.0 + i as f32 * 12.0, 200.8, 10.0, "m1"));
+            lines.push(line(211.4, 635.0 + i as f32 * 12.0, 385.1, 10.0, "m2"));
+            lines.push(line(395.6, 582.0 + i as f32 * 12.0, 567.9, 10.0, "m3"));
+        }
         let ordered = order_lines(lines);
         let texts: Vec<&str> = ordered.iter().map(|line| line.text.as_str()).collect();
         let pos = |text: &str| texts.iter().position(|t| *t == text).unwrap();
@@ -1467,4 +1488,5 @@ mod tests {
         assert!(starts_new_paragraph(&[credit], &body, 2.0));
     }
 }
+
 
