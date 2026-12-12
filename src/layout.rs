@@ -164,6 +164,48 @@ fn boundaries(paragraphs: &[Paragraph], layout: &PageLayout) -> Vec<bool> {
     out
 }
 
+/// Which paragraphs of a page are article separators, as `spans_filtered` wants them: a
+/// headline-sized display line whose region spans the columns (no single column owns it). A
+/// sentence run never crosses one — the text below a spanning headline is another article, not
+/// the tail of the sentence above. A pull quote inside a column is not spanning, so it is still
+/// stepped over like a caption.
+fn separators(paragraphs: &[Paragraph], layout: &PageLayout) -> Vec<bool> {
+    let body = paragraphs::body_size(paragraphs);
+    (0..paragraphs.len())
+        .map(|index| {
+            paragraphs[index].kind == paragraphs::Kind::Display
+                && paragraphs[index].size > body * 1.5
+                && layout.region_of(index).is_some_and(|region| region.column.is_none())
+        })
+        .collect()
+}
+
+/// Whether the paragraph sits at the top edge of its column — the place a sentence from the
+/// previous page carries on. A paragraph mid-column (a caption or figure above it) is not a
+/// page-top continuation.
+fn at_column_top(paragraphs: &[Paragraph], layout: &PageLayout, index: usize) -> bool {
+    let Some(column) = layout.region_of(index).and_then(|region| region.column) else {
+        return false;
+    };
+    let paragraph = &paragraphs[index];
+    paragraph.rect[1] <= layout.columns[column].top + paragraph.size * 3.0
+}
+
+/// Whether the paragraph sits at the bottom edge of its column — the place a sentence cut at
+/// the page's bottom ends. A paragraph mid-column (a caption or figure below it) is not a
+/// page-bottom cut.
+fn at_column_bottom(paragraphs: &[Paragraph], layout: &PageLayout, index: usize) -> bool {
+    let Some(column) = layout.region_of(index).and_then(|region| region.column) else {
+        return false;
+    };
+    let paragraph = &paragraphs[index];
+    paragraph.rect[3] >= layout.columns[column].bottom - paragraph.size * 3.0
+}
+
+/// A run is capped so a pathological page (a whole column without a sentence stopper) cannot
+/// swallow the document; the cap is generous next to any real sentence.
+const MAX_RUN: usize = 256;
+
 /// The sentence a paragraph belongs to: the run of `(page, paragraph index)` pairs in reading
 /// order, from the paragraph that opens it to the one that closes it, across column and page
 /// boundaries.
@@ -173,11 +215,13 @@ fn boundaries(paragraphs: &[Paragraph], layout: &PageLayout) -> Vec<bool> {
 /// figure never cuts a sentence in two.
 ///
 /// Within a page a step onto a column top uses the permissive rule (a name that begins with a
-/// capital may carry the sentence on). Across a page break the text must read on by itself — a
-/// lower-case open or a comma, dash or colon — because a capital at the top of a new page is
-/// usually the deck of the next article, not the tail of this one. Every step also respects the
-/// [`paragraphs::JoinOptions`] signals: a sentence stopper closes the run, a font change or (within
-/// a page) extra leading between the paragraphs breaks it.
+/// capital may carry the sentence on), but a spanning headline (an article separator) between
+/// two paragraphs breaks the run outright. Across a page break the text must read on by itself —
+/// a lower-case open or a comma, dash or colon — because a capital at the top of a new page is
+/// usually the deck of the next article, not the tail of this one; the paragraphs at the break
+/// must also sit at their columns' geometric edges (a page-bottom cut, a page-top continuation).
+/// Every step also respects the [`paragraphs::JoinOptions`] signals: a sentence stopper closes
+/// the run, a font change or (within a page) extra leading between the paragraphs breaks it.
 pub fn sentence_run(pages: &[LoadedPage<'_>], page: usize, index: usize) -> Vec<(usize, usize)> {
     let Some((paragraphs, layout)) = loaded(pages, page) else { return vec![(page, index)] };
     if index >= paragraphs.len() {
@@ -191,48 +235,76 @@ pub fn sentence_run(pages: &[LoadedPage<'_>], page: usize, index: usize) -> Vec<
         // A caption or a line of display type is a run of its own.
         return vec![(page, index)];
     }
-    let (start, end) = paragraphs::spans_filtered(paragraphs, &mask, &boundaries(paragraphs, layout), paragraphs::JoinOptions::default())[index];
+    let separator = separators(paragraphs, layout);
+    let (start, end) = paragraphs::spans_filtered(paragraphs, &mask, &boundaries(paragraphs, layout), &separator, paragraphs::JoinOptions::default())[index];
     let mut run: Vec<(usize, usize)> = (start..=end).filter(|slot| mask[*slot]).map(|index| (page, index)).collect();
-    // Backwards across the page break: only when the run opens this page's body text.
-    while run.len() < 256 {
+    // Backwards across the page break: only when the run opens this page's body text, at the top
+    // of a column, and the previous page's run closes at its column's bottom edge.
+    while run.len() < MAX_RUN {
         let &(first_page, first_index) = run.first().unwrap();
         if first_page == 0 {
             break;
         }
         let Some((first_paragraphs, first_layout)) = loaded(pages, first_page) else { break };
-        if first_body(first_paragraphs, first_layout) != Some(first_index) {
+        if first_body(first_paragraphs, first_layout) != Some(first_index) || !at_column_top(first_paragraphs, first_layout, first_index) {
             break;
         }
         let previous_page = first_page - 1;
         let Some((previous_paragraphs, previous_layout)) = loaded(pages, previous_page) else { break };
         let Some(previous_index) = last_body(previous_paragraphs, previous_layout) else { break };
+        if !at_column_bottom(previous_paragraphs, previous_layout, previous_index) {
+            break;
+        }
         if !paragraphs::continues_across_page(&previous_paragraphs[previous_index], &first_paragraphs[first_index], paragraphs::JoinOptions::default()) {
             break;
         }
         let previous_mask = paragraphs::body_mask(previous_paragraphs);
-        let (previous_start, _) = paragraphs::spans_filtered(previous_paragraphs, &previous_mask, &boundaries(previous_paragraphs, previous_layout), paragraphs::JoinOptions::default())[previous_index];
+        let previous_separator = separators(previous_paragraphs, previous_layout);
+        let (previous_start, _) = paragraphs::spans_filtered(previous_paragraphs, &previous_mask, &boundaries(previous_paragraphs, previous_layout), &previous_separator, paragraphs::JoinOptions::default())[previous_index];
         let addition: Vec<(usize, usize)> = (previous_start..=previous_index).filter(|slot| previous_mask[*slot]).map(|index| (previous_page, index)).collect();
         run.splice(0..0, addition);
     }
-    // Forwards across the page break: only when the run closes this page's body text.
-    while run.len() < 256 {
+    // Forwards across the page break: only when the run closes this page's body text, at the
+    // bottom of a column, and the next page's run opens at its column's top edge.
+    while run.len() < MAX_RUN {
         let &(last_page, last_index) = run.last().unwrap();
         let Some((last_paragraphs, last_layout)) = loaded(pages, last_page) else { break };
-        if last_body(last_paragraphs, last_layout) != Some(last_index) {
+        if last_body(last_paragraphs, last_layout) != Some(last_index) || !at_column_bottom(last_paragraphs, last_layout, last_index) {
             break;
         }
         let next_page = last_page + 1;
         let Some((next_paragraphs, next_layout)) = loaded(pages, next_page) else { break };
         let Some(next_index) = first_body(next_paragraphs, next_layout) else { break };
+        if !at_column_top(next_paragraphs, next_layout, next_index) {
+            break;
+        }
         if !paragraphs::continues_across_page(&last_paragraphs[last_index], &next_paragraphs[next_index], paragraphs::JoinOptions::default()) {
             break;
         }
         let next_mask = paragraphs::body_mask(next_paragraphs);
-        let (_, next_end) = paragraphs::spans_filtered(next_paragraphs, &next_mask, &boundaries(next_paragraphs, next_layout), paragraphs::JoinOptions::default())[next_index];
+        let next_separator = separators(next_paragraphs, next_layout);
+        let (_, next_end) = paragraphs::spans_filtered(next_paragraphs, &next_mask, &boundaries(next_paragraphs, next_layout), &next_separator, paragraphs::JoinOptions::default())[next_index];
         let addition: Vec<(usize, usize)> = (next_index..=next_end).filter(|slot| next_mask[*slot]).map(|index| (next_page, index)).collect();
         run.extend(addition);
     }
     run
+}
+
+/// Why the sentence walk does not cross from `page` to `page + 1`: `None` when it does (or when
+/// either page's text is not loaded), otherwise the signal that stopped it. For the `--layout`
+/// diagnostics.
+pub fn page_break_reason(pages: &[LoadedPage<'_>], page: usize) -> Option<paragraphs::JoinBreak> {
+    let (paragraphs, layout) = loaded(pages, page)?;
+    let last_index = last_body(paragraphs, layout)?;
+    if !at_column_bottom(paragraphs, layout, last_index) {
+        return Some(paragraphs::JoinBreak::Text);
+    }
+    let (next_paragraphs, next_layout) = loaded(pages, page + 1)?;
+    let next_index = first_body(next_paragraphs, next_layout)?;
+    if !at_column_top(next_paragraphs, next_layout, next_index) {
+        return Some(paragraphs::JoinBreak::Text);
+    }
+    paragraphs::continues_across_page_reason(&paragraphs[last_index], &next_paragraphs[next_index], paragraphs::JoinOptions::default()).err()
 }
 
 #[cfg(test)]
@@ -384,5 +456,52 @@ mod tests {
         let pages = [Some((first.as_slice(), &layout)), Some((tail.as_slice(), &tail_layout))];
         assert_eq!(sentence_run(&pages, 0, 0), vec![(0, 0), (1, 0)]);
         assert_eq!(sentence_run(&pages, 1, 0), vec![(0, 0), (1, 0)]);
+    }
+
+    #[test]
+    fn a_spanning_headline_between_two_body_fragments_breaks_the_run() {
+        // Column 1 is split by a spanning headline into two regions; the upper fragment ends
+        // mid-sentence and the lower one starts with a capital at the same size. Without the
+        // separator rule the column-top step would glue them; a spanning headline means the
+        // text below it is another article.
+        let body = |text: &str, rect: [f32; 4]| Paragraph { text: text.to_string(), rect, size: 9.2, line_spacing: 1.14, lines: Vec::new(), kind: crate::paragraphs::Kind::Body };
+        let headline = Paragraph { text: "Headline".to_string(), rect: [40.0, 120.0, 380.0, 145.0], size: 25.0, line_spacing: 1.35, lines: Vec::new(), kind: crate::paragraphs::Kind::Display };
+        let paragraphs = vec![
+            body("the sentence is cut", [40.0, 100.0, 200.0, 110.0]),
+            headline,
+            body("New Article Starts Here.", [40.0, 160.0, 200.0, 170.0]),
+        ];
+        let columns = [[40.0, 200.0], [220.0, 380.0]];
+        let layout = analyze_with(&paragraphs, &columns);
+        assert!(separators(&paragraphs, &layout)[1]);
+        let pages = [Some((paragraphs.as_slice(), &layout))];
+        assert_eq!(sentence_run(&pages, 0, 0), vec![(0, 0)]);
+        assert_eq!(sentence_run(&pages, 0, 2), vec![(0, 2)]);
+    }
+
+    #[test]
+    fn a_page_break_is_not_taken_when_the_last_body_is_mid_column() {
+        // The article's last body paragraph sits above a figure caption at the column's bottom:
+        // not a page-bottom cut, so the sentence does not carry onto the next page even though
+        // the text reads on.
+        let paragraph = |text: &str, rect: [f32; 4], size: f32, kind| Paragraph { text: text.to_string(), rect, size, line_spacing: 1.14, lines: Vec::new(), kind };
+        let first = vec![
+            paragraph("the sentence is cut", [40.0, 100.0, 200.0, 110.0], 9.2, crate::paragraphs::Kind::Body),
+            paragraph("A caption under the figure.", [40.0, 120.0, 200.0, 150.0], 8.0, crate::paragraphs::Kind::Caption),
+        ];
+        let first_layout = analyze_with(&first, &[[40.0, 200.0]]);
+        assert_eq!(last_body(&first, &first_layout), Some(0));
+        assert!(!at_column_bottom(&first, &first_layout, 0));
+        let second = vec![paragraph("and carries on here.", [40.0, 100.0, 200.0, 110.0], 9.2, crate::paragraphs::Kind::Body)];
+        let second_layout = analyze_with(&second, &[[40.0, 200.0]]);
+        let pages = [Some((first.as_slice(), &first_layout)), Some((second.as_slice(), &second_layout))];
+        assert_eq!(sentence_run(&pages, 0, 0), vec![(0, 0)]);
+        assert_eq!(page_break_reason(&pages, 0), Some(crate::paragraphs::JoinBreak::Text));
+        // With the caption gone, the same text is a page-bottom cut and the run crosses.
+        let first = vec![paragraph("the sentence is cut", [40.0, 100.0, 200.0, 110.0], 9.2, crate::paragraphs::Kind::Body)];
+        let first_layout = analyze_with(&first, &[[40.0, 200.0]]);
+        let pages = [Some((first.as_slice(), &first_layout)), Some((second.as_slice(), &second_layout))];
+        assert_eq!(sentence_run(&pages, 0, 0), vec![(0, 0), (1, 0)]);
+        assert_eq!(page_break_reason(&pages, 0), None);
     }
 }

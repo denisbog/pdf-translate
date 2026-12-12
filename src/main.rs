@@ -160,6 +160,13 @@ fn layout_cli(args: &[String]) -> eframe::Result<()> {
             println!("  run #{index} ({:?}) spans {} paragraphs: {excerpt}…", paragraph.kind, run.len());
         }
     }
+    // Why each page break does (not) join, so the heuristics can be tuned on real documents.
+    for index in 0..count.saturating_sub(1) {
+        match layout::page_break_reason(&loaded, index) {
+            Some(reason) => println!("  break {index} -> {}: not joined ({reason:?})", index + 1),
+            None => println!("  break {index} -> {}: joined (or a page's text is not loaded)", index + 1),
+        }
+    }
     Ok(())
 }
 

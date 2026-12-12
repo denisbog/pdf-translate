@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use egui::text::{LayoutJob, TextFormat};
@@ -1267,13 +1268,16 @@ impl App {
                 let mut paragraph_opens: Vec<bool> = Vec::new();
                 let mut paragraph_translated: Vec<bool> = Vec::new();
                 if let Some(paragraphs) = &doc.client.slots[page].paragraphs {
-                    // One store lookup per sentence, shared by every paragraph of the run.
+                    // One store lookup per sentence, shared by every paragraph of the run; the
+                    // run itself is memoized per paragraph, so a page's runs are computed once
+                    // per frame instead of once per paragraph.
                     let mut cache: HashMap<String, bool> = HashMap::new();
+                    let mut run_cache: HashMap<(usize, usize), Rc<Vec<(usize, usize)>>> = HashMap::new();
                     for (index, paragraph) in paragraphs.iter().enumerate() {
                         let rect = to_screen(page_rect.min, zoom, paragraph.rect);
                         paragraph_rects.push(rect);
-                        let run = sentence_run(doc, page, index);
-                        let key = run_key(doc, &run);
+                        let run = run_cache.entry((page, index)).or_insert_with(|| Rc::new(sentence_run(doc, page, index))).clone();
+                        let key = run_key(doc, run.as_slice());
                         let translated = *cache.entry(key.clone()).or_insert_with(|| doc.store.lock().map(|store| store.get(&key).is_some()).unwrap_or(false));
                         paragraph_opens.push(run.first() == Some(&(page, index)));
                         paragraph_keys.push(key);

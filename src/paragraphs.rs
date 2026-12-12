@@ -263,7 +263,7 @@ fn starts_new_paragraph(current: &[Line], line: &Line, typical: f32) -> bool {
 /// U+2010/U+2011 hyphens, and — in this document — the soft hyphen U+00AD, which the layout
 /// inserts wherever a word is broken at the end of a line.
 fn is_hyphen(c: char) -> bool {
-    matches!(c, '-' | '‐' | '‑' | '\u{00AD}')
+    matches!(c, '-' | '‐' | '‑' | '\u{2012}' | '\u{00AD}')
 }
 
 /// Whether `out` ends on a hyphen.
@@ -788,7 +788,7 @@ fn classify(paragraphs: &mut Vec<Paragraph>) {
 /// The page's body type size: the size that carries most of the text. Sizes are bucketed to
 /// half a point and weighted by characters, so a page's body dominates its headings, captions
 /// and furniture.
-fn body_size(paragraphs: &[Paragraph]) -> f32 {
+pub fn body_size(paragraphs: &[Paragraph]) -> f32 {
     // Sizes are bucketed to half a point and weighted by characters, so the page's body wins.
     // The bucket's *mean* size is returned (not its rounded key), so a body set at 9.25 is not
     // reported as 9.5 and its 9.5 pt headings still stand out.
@@ -919,6 +919,20 @@ fn extra_space(above: &Paragraph, below: &Paragraph) -> bool {
     gap_between(above, below) > normal * 1.6
 }
 
+/// Why a step from one paragraph to the next does not join them into one sentence. For the
+/// `--layout` diagnostics: tuning the heuristics needs to know which signal fired.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JoinBreak {
+    /// The paragraph above ends on a sentence stopper (or the one below is empty).
+    Stopper,
+    /// The two paragraphs are set at different type sizes.
+    FontChange,
+    /// Extra leading between the two paragraphs (within a page).
+    ExtraSpace,
+    /// The text alone does not carry the sentence on (a capital opening, nothing to continue).
+    Text,
+}
+
 /// Whether the sentence of `above` runs on into `below`, two paragraphs adjacent in reading
 /// order (the paragraph below, the top of the next column, or the top of the next page).
 ///
@@ -930,70 +944,108 @@ fn extra_space(above: &Paragraph, below: &Paragraph) -> bool {
 /// `options` switches the extra signals: the sentence stoppers, a font change between the
 /// paragraphs, and extra leading in the gap between them.
 pub fn continues_into(above: &Paragraph, below: &Paragraph, options: JoinOptions) -> bool {
+    continues_into_reason(above, below, options).is_ok()
+}
+
+/// [`continues_into`], with the reason the step does not join.
+pub fn continues_into_reason(above: &Paragraph, below: &Paragraph, options: JoinOptions) -> Result<(), JoinBreak> {
     if options.stoppers && !unfinished(above) {
-        return false;
+        return Err(JoinBreak::Stopper);
     }
     if options.font_change && !same_type_size(above, below) {
-        return false;
+        return Err(JoinBreak::FontChange);
     }
     if options.space && extra_space(above, below) {
-        return false;
+        return Err(JoinBreak::ExtraSpace);
     }
     let Some(last) = last_significant(&above.text) else {
-        return false;
+        return Err(JoinBreak::Text);
     };
     if is_hyphen(last) || matches!(last, ',' | ';' | ':' | '–' | '—' | '(' | '[' | '«') {
-        return true;
+        return Ok(());
     }
-    first_significant(&below.text).is_some_and(|first| !first.is_uppercase())
+    if first_significant(&below.text).is_some_and(|first| !first.is_uppercase()) {
+        Ok(())
+    } else {
+        Err(JoinBreak::Text)
+    }
 }
 
 /// Whether the sentence of `above` runs on into `below` across a column or page break, where
 /// `below` sits at the top of a column.
 ///
 /// Such a break is a stronger hint than a paragraph break: a sentence cut at a column's bottom
-/// carries on at the next column's top even when its next word is a name that begins with a
-/// capital. The heading case is only a risk *within* a column, where the next paragraph after a
-/// title starts a new sentence — at a column top the text is the tail of the column before.
+/// carries on at the next column's top even when its next word begins with a capital — in German
+/// every noun is capitalised, not just names, so case alone cannot decide at a column top. The
+/// heading case is only a risk *within* a column, where the next paragraph after a title starts
+/// a new sentence — at a column top the text is the tail of the column before.
 ///
 /// A font change at the column top still breaks the run: a deck or the standfirst of a new
 /// article that begins the column is set in another size, and it is not the tail of the
 /// sentence the column before was cut on.
 pub fn continues_at_boundary(above: &Paragraph, below: &Paragraph, options: JoinOptions) -> bool {
+    continues_at_boundary_reason(above, below, options).is_ok()
+}
+
+/// [`continues_at_boundary`], with the reason the step does not join.
+pub fn continues_at_boundary_reason(above: &Paragraph, below: &Paragraph, options: JoinOptions) -> Result<(), JoinBreak> {
     if options.stoppers && !unfinished(above) || below.text.trim().is_empty() {
-        return false;
+        return Err(JoinBreak::Stopper);
     }
     if options.font_change && !same_type_size(above, below) {
-        return false;
+        return Err(JoinBreak::FontChange);
     }
     let Some(last) = last_significant(&above.text) else {
-        return false;
+        return Err(JoinBreak::Text);
     };
-    is_hyphen(last) || matches!(last, ',' | ';' | ':' | '–' | '—' | '(' | '[' | '«') || last.is_alphabetic()
+    if is_hyphen(last) || matches!(last, ',' | ';' | ':' | '–' | '—' | '(' | '[' | '«') || last.is_alphabetic() {
+        Ok(())
+    } else {
+        Err(JoinBreak::Text)
+    }
 }
 
 /// Whether the sentence of `above` runs on into `below` across a **page** break.
 ///
 /// A lower-case opening is the continuation. A capital is one too when the next page carries on
-/// at the same type size — German capitalises its nouns and names (`… um ein paar` / `Ecken …`),
-/// so the case alone cannot decide. A bigger size is a new article's standfirst or an advert
+/// at the same type size — German capitalises *all* its nouns (`… um ein paar` / `Ecken …`), so
+/// the case alone cannot decide. A bigger size is a new article's standfirst or an advert
 /// (`Als Einzelheft oder im Abo…`, `Sicherheit Wie der Wiener…`) and is rejected. A clause cut at
 /// a comma, dash or colon is taken for a continuation whatever follows.
 pub fn continues_across_page(above: &Paragraph, below: &Paragraph, options: JoinOptions) -> bool {
+    continues_across_page_reason(above, below, options).is_ok()
+}
+
+/// [`continues_across_page`], with the reason the step does not join.
+pub fn continues_across_page_reason(above: &Paragraph, below: &Paragraph, options: JoinOptions) -> Result<(), JoinBreak> {
     if (options.stoppers && !unfinished(above)) || below.text.trim().is_empty() {
-        return false;
+        return Err(JoinBreak::Stopper);
     }
     let Some(last) = last_significant(&above.text) else {
-        return false;
+        return Err(JoinBreak::Text);
     };
     let first = first_significant(&below.text);
     let same_size = !options.font_change || same_type_size(above, below);
     match last {
-        _ if is_hyphen(last) => first.is_some_and(|first| first.is_lowercase()) || same_size,
-        ',' | ';' | ':' | '–' | '—' | '(' | '[' | '«' => true,
+        _ if is_hyphen(last) => {
+            if first.is_some_and(|first| first.is_lowercase()) || same_size {
+                Ok(())
+            } else {
+                Err(JoinBreak::FontChange)
+            }
+        }
+        ',' | ';' | ':' | '–' | '—' | '(' | '[' | '«' => Ok(()),
         // A word or sentence carried over the page break is set at the same size; a different
         // size is another article's text (or an advert) that merely starts lower-case by chance.
-        _ => last.is_alphabetic() && !last.is_uppercase() && same_size,
+        _ => {
+            if !same_size {
+                Err(JoinBreak::FontChange)
+            } else if last.is_alphabetic() && !last.is_uppercase() {
+                Ok(())
+            } else {
+                Err(JoinBreak::Text)
+            }
+        }
     }
 }
 
@@ -1004,10 +1056,13 @@ pub fn continues_across_page(above: &Paragraph, below: &Paragraph, options: Join
 ///
 /// `boundary[i]` marks a paragraph that sits at the top of a column: the step into it uses the
 /// column-break rule, which lets a name that begins with a capital continue the sentence.
+/// `separator[i]` marks an article separator (a spanning headline): a run never crosses one —
+/// the text below it is another article, not the tail of the sentence above — while a caption or
+/// a pull quote inside a column is still stepped over.
 /// `options` carries the signals (sentence stoppers, font change, extra space) each step uses.
-pub fn spans_filtered(paragraphs: &[Paragraph], keep: &[bool], boundary: &[bool], options: JoinOptions) -> Vec<(usize, usize)> {
+pub fn spans_filtered(paragraphs: &[Paragraph], keep: &[bool], boundary: &[bool], separator: &[bool], options: JoinOptions) -> Vec<(usize, usize)> {
     let selected: Vec<usize> = (0..paragraphs.len()).filter(|index| keep.get(*index).copied().unwrap_or(false)).collect();
-    let runs = spans_of(paragraphs, &selected, boundary, options);
+    let runs = spans_of(paragraphs, &selected, boundary, separator, options);
     let mut spans: Vec<(usize, usize)> = (0..paragraphs.len()).map(|index| (index, index)).collect();
     for (slot, &index) in selected.iter().enumerate() {
         spans[index] = runs[slot];
@@ -1016,7 +1071,7 @@ pub fn spans_filtered(paragraphs: &[Paragraph], keep: &[bool], boundary: &[bool]
 }
 
 /// The runs over a selected sequence of paragraphs, as `(first, last)` paragraph indices.
-fn spans_of(paragraphs: &[Paragraph], selected: &[usize], boundary: &[bool], options: JoinOptions) -> Vec<(usize, usize)> {
+fn spans_of(paragraphs: &[Paragraph], selected: &[usize], boundary: &[bool], separator: &[bool], options: JoinOptions) -> Vec<(usize, usize)> {
     let count = selected.len();
     let mut runs: Vec<(usize, usize)> = (0..count).map(|slot| (selected[slot], selected[slot])).collect();
     let runs_on: Vec<bool> = (0..count)
@@ -1024,15 +1079,21 @@ fn spans_of(paragraphs: &[Paragraph], selected: &[usize], boundary: &[bool], opt
             slot + 1 < count && {
                 let above = &paragraphs[selected[slot]];
                 let below = &paragraphs[selected[slot + 1]];
-                // The extra-space signal only reads a gap between two *adjacent* paragraphs:
-                // when a caption or a figure is stepped over, the gap spans that figure and
-                // says nothing about the two body fragments.
-                let adjacent = selected[slot + 1] == selected[slot] + 1;
-                let step = if adjacent { options } else { JoinOptions { space: false, ..options } };
-                if boundary.get(selected[slot + 1]).copied().unwrap_or(false) {
-                    continues_at_boundary(above, below, step)
+                // An article separator between the two paragraphs (a spanning headline) ends
+                // the sentence outright.
+                if (selected[slot] + 1..selected[slot + 1]).any(|index| separator.get(index).copied().unwrap_or(false)) {
+                    false
                 } else {
-                    continues_into(above, below, step)
+                    // The extra-space signal only reads a gap between two *adjacent* paragraphs:
+                    // when a caption or a figure is stepped over, the gap spans that figure and
+                    // says nothing about the two body fragments.
+                    let adjacent = selected[slot + 1] == selected[slot] + 1;
+                    let step = if adjacent { options } else { JoinOptions { space: false, ..options } };
+                    if boundary.get(selected[slot + 1]).copied().unwrap_or(false) {
+                        continues_at_boundary(above, below, step)
+                    } else {
+                        continues_into(above, below, step)
+                    }
                 }
             }
         })
@@ -1094,7 +1155,7 @@ mod tests {
 
     /// The page's runs with nothing filtered out, as the sentence tests want.
     fn spans(paragraphs: &[Paragraph]) -> Vec<(usize, usize)> {
-        spans_filtered(paragraphs, &vec![true; paragraphs.len()], &vec![false; paragraphs.len()], JoinOptions::default())
+        spans_filtered(paragraphs, &vec![true; paragraphs.len()], &vec![false; paragraphs.len()], &vec![false; paragraphs.len()], JoinOptions::default())
     }
 
     #[test]
@@ -1114,7 +1175,7 @@ mod tests {
         assert_eq!(page[2].kind, Kind::Body);
         assert_eq!(page[3].kind, Kind::Display);
         // A caption between two body fragments of one sentence does not break the run.
-        let spans = spans_filtered(&page, &body_mask(&page), &vec![false; page.len()], JoinOptions::default());
+        let spans = spans_filtered(&page, &body_mask(&page), &vec![false; page.len()], &vec![false; page.len()], JoinOptions::default());
         assert_eq!(spans, vec![(0, 2), (1, 1), (0, 2), (3, 3)]);
     }
 
@@ -1168,6 +1229,20 @@ mod tests {
     fn a_heading_is_not_glued_to_its_body() {
         let page = vec![paragraph("Introduction"), paragraph("The body begins with a capital.")];
         assert_eq!(spans(&page), vec![(0, 0), (1, 1)]);
+    }
+
+    #[test]
+    fn an_article_separator_between_fragments_breaks_the_run() {
+        let text = |text: &str, kind: Kind| Paragraph { text: text.to_string(), rect: [40.0, 0.0, 200.0, 10.0], size: 9.0, line_spacing: 1.35, lines: Vec::new(), kind };
+        let page = vec![text("the sentence is cut", Kind::Body), text("Headline", Kind::Display), text("and carries on", Kind::Body)];
+        let keep = vec![true, false, true];
+        let boundary = vec![false; 3];
+        // Without a separator the display line is stepped over and the run joins …
+        let joined = spans_filtered(&page, &keep, &boundary, &vec![false; 3], JoinOptions::default());
+        assert_eq!(joined, vec![(0, 2), (1, 1), (0, 2)]);
+        // … but a separator between the fragments (a spanning headline) breaks it.
+        let broken = spans_filtered(&page, &keep, &boundary, &vec![false, true, false], JoinOptions::default());
+        assert_eq!(broken, vec![(0, 0), (1, 1), (2, 2)]);
     }
 
     #[test]
