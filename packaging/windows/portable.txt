@@ -1,0 +1,24 @@
+PDF Translate (portable)
+========================
+
+Run pdf-translate.exe from this folder — no installation needed, no
+administrator rights, nothing written to the registry.
+
+What lives where:
+
+* The ONNX Runtime and CUDA DLLs are in ort\ next to the exe; the app loads
+  them from there (prepare_runtime in src/llm.rs searches the executable's
+  folder). You only need ort\ for the local Qwen2.5 models — the vibe: cloud
+  models call Mistral's API and need no runtime. To refresh the DLLs, run
+  tools\fetch-ort-windows.ps1 from a source checkout.
+* The saved Mistral API key lives in %USERPROFILE%\.config\pdf-translate\api-key
+  (mirrored into the Windows Credential Manager), or comes from the
+  MISTRAL_API_KEY environment variable. Set it once in the app's menu
+  (Set API key…) and it survives restarts.
+* Settings and the document cache: %USERPROFILE%\.config\pdf-translate and
+  %USERPROFILE%\.cache\pdf-translate (override with XDG_CONFIG_HOME /
+  XDG_CACHE_HOME).
+* The Qwen2.5 ONNX models download on first use to
+  %USERPROFILE%\transcribe-models\onnx (override with PDF_TRANSLATE_MODELS).
+
+Uninstalling is deleting this folder; the files above are the only state.

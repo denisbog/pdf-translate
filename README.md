@@ -112,9 +112,9 @@ cargo run --release -- "/path/to/document.pdf" "/path/to/another.pdf"
 Open one or more PDFs on the command line; without a file argument the documents of
 the last session are reopened, and **Open…** (or Ctrl+O) picks another.
 
-### Linux packages
+### Packages
 
-`packaging/linux/package.sh` builds the release and packages it for Linux —
+Linux — `packaging/linux/package.sh` builds the release and packages it as
 AppImage (self-registers in the start menu through its embedded `.desktop` file,
 like the Vibe AppImage), `.deb`/`.rpm` (install into `/usr`, desktop caches
 refreshed by `postinst.sh`) and a plain tarball, all from one staged
@@ -123,6 +123,17 @@ refreshed by `postinst.sh`) and a plain tarball, all from one staged
 ```bash
 GITHUB_REPOSITORY=denisbog/pdf-translate packaging/linux/package.sh            # all formats
 packaging/linux/package.sh --skip-build --formats appimage                      # one format
+```
+
+Windows — `packaging/windows/package.ps1` (PowerShell 5.1+, WiX v5 via
+`dotnet tool install --global wix --version 5.0.2`) builds the MSVC binary with a
+static CRT and produces an MSI (Start Menu shortcut, `.pdf` open-with
+association, per-user or per-machine) and a portable zip. The ONNX Runtime DLLs
+that `tools\fetch-ort-windows.ps1` downloads are bundled into `ort\` next to the
+exe, which is where the app looks for them:
+
+```powershell
+pwsh packaging\windows\package.ps1                                             # msi + portable zip
 ```
 
 Artifacts land in `dist/`. The app icon lives in `assets/app-icon/`.
