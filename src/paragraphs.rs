@@ -503,19 +503,9 @@ fn assign_column(line: &Line, columns: &[[f32; 2]]) -> Option<usize> {
     column_of_rect(line.rect, columns)
 }
 
-/// Whether two boxes overlap horizontally at all.
-fn overlaps_x(a: &Line, b: &Line) -> bool {
-    a.rect[2].min(b.rect[2]) - a.rect[0].max(b.rect[0]) > 0.0
-}
-
 /// Whether a line's box reaches into a column at all.
 fn line_overlaps_column(line: &Line, column: &[f32; 2]) -> bool {
     line.rect[2].min(column[1]) - line.rect[0].max(column[0]) > 0.0
-}
-
-/// Vertical centre of a line.
-fn center_y(line: &Line) -> f32 {
-    (line.rect[1] + line.rect[3]) / 2.0
 }
 
 /// Reading order for a page's lines. The text layer groups glyphs into lines but, on a page

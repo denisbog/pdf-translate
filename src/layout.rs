@@ -47,12 +47,6 @@ impl PageLayout {
     pub fn region_of(&self, paragraph: usize) -> Option<&Region> {
         self.regions.iter().find(|region| region.paragraphs.contains(&paragraph))
     }
-
-    /// Whether `paragraph` is the first paragraph of a column on this page — the place a
-    /// sentence from the previous column or the previous page would carry on.
-    pub fn opens_column(&self, paragraph: usize) -> bool {
-        self.regions.iter().any(|region| region.opens_column && region.paragraphs.start == paragraph)
-    }
 }
 
 /// Work out the columns and regions of a page from its text layer and its paragraphs.
@@ -324,8 +318,8 @@ mod tests {
         assert_eq!(layout.regions[0].paragraphs, 0..2);
         assert!(layout.regions[0].opens_column);
         assert_eq!(layout.regions[1].column, Some(1));
-        assert!(layout.opens_column(2));
-        assert!(!layout.opens_column(1));
+        assert!(layout.region_of(2).is_some_and(|region| region.opens_column && region.paragraphs.start == 2));
+        assert!(!layout.region_of(1).is_some_and(|region| region.opens_column && region.paragraphs.start == 1));
     }
 
     #[test]
@@ -344,8 +338,6 @@ mod tests {
         let paragraph = |text: &str, rect: [f32; 4]| Paragraph { text: text.to_string(), rect, size: 9.2, line_spacing: 1.14, lines: Vec::new(), kind: crate::paragraphs::Kind::Body };
         // Column 1 ends mid-sentence; column 2's first body paragraph (a kicker region sits
         // above it) opens with a capital: at a column top the permissive rule applies.
-        let first = vec![paragraph("Ich nehme mir dann pro", [35.6, 645.9, 163.3, 718.1])];
-        let first_layout = analyze_with(&first, &[[35.6, 163.3]]);
         let kicker = || Paragraph { text: "RUBRIK".to_string(), rect: [173.8, 68.1, 260.0, 78.1], size: 10.0, line_spacing: 1.35, lines: Vec::new(), kind: crate::paragraphs::Kind::Display };
         // Same page, two columns: the run walks within one page across the column top.
         let both = vec![paragraph("Ich nehme mir dann pro", [35.6, 645.9, 163.3, 718.1]), kicker(), paragraph("Person rund 15 Minuten. Beim letzten Mal.", [173.8, 351.9, 301.4, 476.6])];
@@ -360,7 +352,6 @@ mod tests {
         // Column 3's text is split by a spanning headline into two regions; a sentence cut at
         // column 2's bottom carries on at the lower region's top, so that paragraph is a
         // column top too.
-        let kicker = || Paragraph { text: "K".to_string(), rect: [404.1, 68.4, 460.0, 78.4], size: 10.0, line_spacing: 1.35, lines: Vec::new(), kind: crate::paragraphs::Kind::Display };
         let body = |text: &str, rect: [f32; 4]| Paragraph { text: text.to_string(), rect, size: 9.2, line_spacing: 1.14, lines: Vec::new(), kind: crate::paragraphs::Kind::Body };
         let headline = Paragraph { text: "Headline".to_string(), rect: [35.5, 381.3, 310.3, 406.3], size: 25.0, line_spacing: 1.35, lines: Vec::new(), kind: crate::paragraphs::Kind::Display };
         let paragraphs = vec![
