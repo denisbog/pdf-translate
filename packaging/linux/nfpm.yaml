@@ -1,0 +1,24 @@
+# .deb and .rpm packages (nfpm: https://nfpm.goreleaser.com). Run by package.sh, which stages
+# the file tree, substitutes its path for ${STAGE} (nfpm doesn't expand env vars in
+# `contents[].src`) and exports VERSION, RELEASE and NFPM_ARCH.
+#
+#   nfpm package -f packaging/linux/nfpm.yaml -p deb -t dist/...
+name: pdf-translate
+version: ${VERSION}
+release: ${RELEASE}
+arch: ${NFPM_ARCH}
+section: utils
+priority: optional
+maintainer: pdf-translate maintainers
+description: Read PDFs with paragraph translations rendered inside the document
+contents:
+  - src: ${STAGE}/usr/bin/pdf-translate
+    dst: /usr/bin/pdf-translate
+    file_info: { mode: 0755 }
+  - src: ${STAGE}/usr/share/
+    dst: /usr/share/
+    type: tree
+
+scripts:
+  postinstall: packaging/linux/postinst.sh
+  postremove: packaging/linux/postinst.sh

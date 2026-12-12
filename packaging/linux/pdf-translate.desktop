@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=PDF Translate
+GenericName=PDF reader with translation
+Comment=Read PDFs with paragraph translations rendered inside the document
+Exec=pdf-translate %U
+TryExec=pdf-translate
+Icon=pdf-translate
+Terminal=false
+StartupNotify=true
+# Matches the eframe app name in src/main.rs (winit's WM_CLASS / Wayland app_id).
+StartupWMClass=PDF Translate
+Categories=Office;Viewer;
+Keywords=pdf;translate;translation;reader;
+MimeType=application/pdf;

@@ -112,6 +112,21 @@ cargo run --release -- "/path/to/document.pdf" "/path/to/another.pdf"
 Open one or more PDFs on the command line; without a file argument the documents of
 the last session are reopened, and **Open…** (or Ctrl+O) picks another.
 
+### Linux packages
+
+`packaging/linux/package.sh` builds the release and packages it for Linux —
+AppImage (self-registers in the start menu through its embedded `.desktop` file,
+like the Vibe AppImage), `.deb`/`.rpm` (install into `/usr`, desktop caches
+refreshed by `postinst.sh`) and a plain tarball, all from one staged
+`usr/{bin,share}` tree:
+
+```bash
+GITHUB_REPOSITORY=denisbog/pdf-translate packaging/linux/package.sh            # all formats
+packaging/linux/package.sh --skip-build --formats appimage                      # one format
+```
+
+Artifacts land in `dist/`. The app icon lives in `assets/app-icon/`.
+
 On Windows, `tools\fetch-ort-windows.ps1` installs the ONNX Runtime and CUDA
 libraries into `ort\` and [doc/windows.md](doc/windows.md) walks through the
 rest of the setup (toolchain, GPU driver, models, troubleshooting).
