@@ -814,6 +814,15 @@ pub fn prepare_runtime() -> Option<PathBuf> {
         }
     }
     dirs.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("ort"));
+    // An installed copy (MSI, portable zip) has no repo around it, and CARGO_MANIFEST_DIR
+    // is the build machine's path: also look next to the executable, in `ort\` beside it
+    // and in its own folder.
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            dirs.push(dir.join("ort"));
+            dirs.push(dir.to_path_buf());
+        }
+    }
     if let Some(home) = crate::store::home_dir() {
         // the sherpa-onnx GPU bundle ships a CUDA enabled ONNX Runtime; using it
         // for speech recognition and the language model keeps one ORT in the
