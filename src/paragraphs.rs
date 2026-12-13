@@ -211,6 +211,12 @@ fn starts_new_paragraph(current: &[Line], line: &Line, typical: f32) -> bool {
     if ph > lh * 1.6 && prev.rect[2] - prev.rect[0] > ph && line.rect[1] < prev.rect[3] - lh * 0.4 && line.rect[1] > prev.rect[1] - ph {
         return false;
     }
+    // A line ending on a sentence stopper closes its paragraph: the line below is a new one
+    // (an interview answer after the question, "… gestört?" / "Fian: …"), not a wrapped
+    // continuation of the same block.
+    if ends_sentence(&prev.text) {
+        return true;
+    }
     // Extra leading between lines (a paragraph break, not a wrapped line). A small tolerance
     // keeps a block set a hair looser than the page's median leading from breaking apart — a
     // sidebar box inset from the column is set slightly looser than the body and must stay one
@@ -688,6 +694,9 @@ fn merge_split_paragraphs(paragraphs: &mut Vec<Paragraph>, columns: &[[f32; 2]],
                     gap >= -last.size && gap <= (typical * 2.0).max(last.size * 0.3)
                 }
                 && (first_left - block_left).abs() <= last.size
+                // A fragment whose last line ends on a sentence stopper is a paragraph of its
+                // own (the stopper rule in `starts_new_paragraph`), so it is not merged back.
+                && !ends_sentence(&last.text)
         });
         if let Some(offset) = candidate {
             let index = out.len() - 1 - offset;
@@ -1551,6 +1560,34 @@ mod tests {
         // Even if the drop did not happen, the same-visual-line rule must not merge the strip
         // beside a body line into it.
         assert!(starts_new_paragraph(&[credit], &body, 2.0));
+    }
+
+    #[test]
+    fn a_line_ending_on_a_sentence_stopper_closes_the_paragraph() {
+        // The interview on page 110: the question and the answer are set as plain consecutive
+        // lines (same size, same left edge, normal leading), but the question's last line ends
+        // on "?" and the answer's on ".", so each is a paragraph of its own.
+        let line = |y0: f32, text: &str| Line { text: text.to_string(), rect: [35.5, y0, 270.0, y0 + 14.5] };
+        let question = vec![
+            line(358.2, "SPIEGEL: Herr Fian, was hat Sie an unserem "),
+            line(375.7, "Artikel gestört?"),
+        ];
+        let answer = line(393.2, "Fian: Die herausragende Leistung Habecks, ");
+        assert!(starts_new_paragraph(&question, &answer, 3.0));
+        let answer_end = line(480.7, "lich machende Narrativ Söders.");
+        let next_question = line(498.2, "SPIEGEL: Mit der Einschätzung zielten wir ");
+        assert!(starts_new_paragraph(&[answer.clone(), answer_end.clone()], &next_question, 3.0));
+        // A line that does not end on a stopper keeps the paragraph together.
+        let wrapped = line(410.7, "sein Energiekrisenmanagement, blieb ");
+        assert!(!starts_new_paragraph(&[answer], &wrapped, 3.0));
+        // The re-merge of band-split blocks must not glue the two turns back together.
+        let columns = [[35.5, 263.3]];
+        let mut page = vec![
+            Paragraph { text: "SPIEGEL: Herr Fian, was hat Sie an unserem Artikel gestört?".to_string(), rect: [35.5, 358.2, 284.4, 390.2], size: 9.2, line_spacing: 1.14, lines: question, kind: Kind::Body },
+            Paragraph { text: "Fian: Die herausragende Leistung Habecks, sein Energiekrisenmanagement, blieb unerwähnt.".to_string(), rect: [35.5, 393.2, 278.3, 460.2], size: 9.2, line_spacing: 1.14, lines: vec![line(393.2, "Fian: Die herausragende Leistung Habecks, "), line(410.7, "sein Energiekrisenmanagement, blieb "), line(428.2, "unerwähnt.")], kind: Kind::Body },
+        ];
+        merge_split_paragraphs(&mut page, &columns, 3.0);
+        assert_eq!(page.len(), 2);
     }
 }
 
