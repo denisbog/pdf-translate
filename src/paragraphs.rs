@@ -18,6 +18,10 @@ pub struct Line {
     pub text: String,
     /// `[x0, y0, x1, y1]` in page view space (points, y down).
     pub rect: [f32; 4],
+    /// Font cache key of the line's first and last glyph: a change of font (weight, family)
+    /// across a line boundary is a run-in label such as an interview's "Fian:".
+    pub font_start: u128,
+    pub font_end: u128,
 }
 
 impl Line {
@@ -138,7 +142,7 @@ fn push_piece(page: &PageText, start: usize, end: usize, out: &mut Vec<Line>) {
         text.push_str(&glyph.text);
     }
     if !text.trim().is_empty() {
-        out.push(Line { text, rect });
+        out.push(Line { text, rect, font_start: page.glyphs[start].font, font_end: page.glyphs[end - 1].font });
     }
 }
 
@@ -210,6 +214,13 @@ fn starts_new_paragraph(current: &[Line], line: &Line, typical: f32) -> bool {
     // text (a photo credit) and must not swallow the line beside it.
     if ph > lh * 1.6 && prev.rect[2] - prev.rect[0] > ph && line.rect[1] < prev.rect[3] - lh * 0.4 && line.rect[1] > prev.rect[1] - ph {
         return false;
+    }
+    // A line ending on a sentence stopper closes its paragraph — but only when the font changes
+    // across the boundary: an interview's answer starts with a bold run-in ("… gestört?" /
+    // "Fian: …"), while a body paragraph's next sentence after a line-end full stop is set in
+    // the same font and stays in the paragraph.
+    if ends_sentence(&prev.text) && prev.font_end != line.font_start {
+        return true;
     }
     // Extra leading between lines (a paragraph break, not a wrapped line). A small tolerance
     // keeps a block set a hair looser than the page's median leading from breaking apart — a
@@ -688,6 +699,13 @@ fn merge_split_paragraphs(paragraphs: &mut Vec<Paragraph>, columns: &[[f32; 2]],
                     gap >= -last.size && gap <= (typical * 2.0).max(last.size * 0.3)
                 }
                 && (first_left - block_left).abs() <= last.size
+                // A fragment whose last line ends on a sentence stopper followed by a font
+                // change is a paragraph of its own (the stopper rule in
+                // `starts_new_paragraph`), so it is not merged back.
+                && !(ends_sentence(&last.text) && match (last.lines.last(), paragraph.lines.first()) {
+                    (Some(above), Some(below)) => above.font_end != below.font_start,
+                    _ => false,
+                })
         });
         if let Some(offset) = candidate {
             let index = out.len() - 1 - offset;
@@ -1347,15 +1365,15 @@ mod tests {
     fn a_soft_hyphen_at_a_line_break_is_removed() {
         // "Sie­ geszug" (soft hyphen at the line end) is the broken word "Siegeszug".
         let lines = vec![
-            Line { text: "der weltweite Sie\u{00AD}".to_string(), rect: [0.0, 0.0, 100.0, 10.0] },
-            Line { text: "geszug eines rechten".to_string(), rect: [0.0, 12.0, 100.0, 22.0] },
+            Line { text: "der weltweite Sie\u{00AD}".to_string(), rect: [0.0, 0.0, 100.0, 10.0], font_start: 0, font_end: 0 },
+            Line { text: "geszug eines rechten".to_string(), rect: [0.0, 12.0, 100.0, 22.0], font_start: 0, font_end: 0 },
         ];
         assert_eq!(join_lines(&lines), "der weltweite Siegeszug eines rechten");
         // A soft hyphen inside the text: before a lower-case letter it vanishes, before a
         // capital it is a real compound hyphen ("Latino­Be­wegung" → "Latino-Bewegung").
         let lines = vec![
-            Line { text: "das Epizentrum der Latino\u{00AD}Be\u{00AD}".to_string(), rect: [0.0, 0.0, 100.0, 10.0] },
-            Line { text: "wegung in den USA".to_string(), rect: [0.0, 12.0, 100.0, 22.0] },
+            Line { text: "das Epizentrum der Latino\u{00AD}Be\u{00AD}".to_string(), rect: [0.0, 0.0, 100.0, 10.0], font_start: 0, font_end: 0 },
+            Line { text: "wegung in den USA".to_string(), rect: [0.0, 12.0, 100.0, 22.0], font_start: 0, font_end: 0 },
         ];
         assert_eq!(join_lines(&lines), "das Epizentrum der Latino-Bewegung in den USA");
     }
@@ -1386,7 +1404,7 @@ mod tests {
 
     #[test]
     fn a_headline_at_the_top_opens_the_page() {
-        let line = |x0: f32, y0: f32, x1: f32, text: &str| Line { text: text.to_string(), rect: [x0, y0, x1, y0 + 10.0] };
+        let line = |x0: f32, y0: f32, x1: f32, text: &str| Line { text: text.to_string(), rect: [x0, y0, x1, y0 + 10.0], font_start: 0, font_end: 0 };
         let mut lines = Vec::new();
         // Column 3 is full height, beside the headline.
         for i in 0..6 {
@@ -1413,7 +1431,7 @@ mod tests {
         // headline, the Militar article across all three columns under its headline (which is
         // indented, so its box sits mostly in column 2). The Militar body must be read as one
         // block after the Bremen body, not interleaved column by column.
-        let line = |x0: f32, y0: f32, x1: f32, h: f32, text: &str| Line { text: text.to_string(), rect: [x0, y0, x1, y0 + h] };
+        let line = |x0: f32, y0: f32, x1: f32, h: f32, text: &str| Line { text: text.to_string(), rect: [x0, y0, x1, y0 + h], font_start: 0, font_end: 0 };
         let mut lines = Vec::new();
         lines.push(line(27.0, 34.0, 90.0, 10.0, "folio"));
         // A teaser block above the second headline, below the page's top band.
@@ -1447,7 +1465,7 @@ mod tests {
         // A sidebar box inset from the column: every line starts a few points further right
         // than the column margin, with a ragged left edge, and is set slightly looser than the
         // body. It must not be split line by line — the box is one selection.
-        let line = |x0: f32, y0: f32, x1: f32| Line { text: "text".to_string(), rect: [x0, y0, x1, y0 + 9.5] };
+        let line = |x0: f32, y0: f32, x1: f32| Line { text: "text".to_string(), rect: [x0, y0, x1, y0 + 9.5], font_start: 0, font_end: 0 };
         let boxy = vec![
             line(60.3, 633.7, 263.5),
             line(52.2, 645.7, 270.4),
@@ -1478,7 +1496,7 @@ mod tests {
             rect: [26.9, y0, 182.5, y1],
             size: 14.5,
             line_spacing: 1.24,
-            lines: vec![Line { text: "Plus text".to_string(), rect: [26.9, y0, 182.5, y1] }],
+            lines: vec![Line { text: "Plus text".to_string(), rect: [26.9, y0, 182.5, y1], font_start: 0, font_end: 0 }],
             kind: Kind::Display,
         };
         let columns = [[26.9, 200.8]];
@@ -1492,7 +1510,7 @@ mod tests {
             rect: [x0, y0, 200.0, y0 + 9.2],
             size: 9.2,
             line_spacing: 1.14,
-            lines: vec![Line { text: "text".to_string(), rect: [x0, y0, 200.0, y0 + 9.2] }],
+            lines: vec![Line { text: "text".to_string(), rect: [x0, y0, 200.0, y0 + 9.2], font_start: 0, font_end: 0 }],
             kind: Kind::Body,
         };
         let mut page = vec![body(35.6, 645.9), body(47.0, 656.9)];
@@ -1500,7 +1518,7 @@ mod tests {
         assert_eq!(page.len(), 2);
         // A new paragraph whose first line is indented is not merged either — its union box
         // still starts at the block's left edge, so the first line's edge is what counts.
-        let line = |x0: f32, y0: f32| Line { text: "text".to_string(), rect: [x0, y0, 200.0, y0 + 9.2] };
+        let line = |x0: f32, y0: f32| Line { text: "text".to_string(), rect: [x0, y0, 200.0, y0 + 9.2], font_start: 0, font_end: 0 };
         let previous = Paragraph { text: "a".to_string(), rect: [27.1, 100.0, 200.0, 109.2], size: 9.2, line_spacing: 1.14, lines: vec![line(27.1, 100.0)], kind: Kind::Body };
         let indented = Paragraph { text: "b".to_string(), rect: [27.1, 110.5, 200.0, 129.9], size: 9.2, line_spacing: 1.14, lines: vec![line(38.2, 110.5), line(27.1, 120.7)], kind: Kind::Body };
         let mut page = vec![previous, indented];
@@ -1524,7 +1542,7 @@ mod tests {
     fn a_photo_caption_beside_a_full_column_does_not_reorder_columns() {
         // A photo over columns 1-2 with its caption, column 3 full height: the flow stays
         // left to right (col1, col2, col3) — the caption is not an article separator.
-        let line = |x0: f32, y0: f32, x1: f32, h: f32, text: &str| Line { text: text.to_string(), rect: [x0, y0, x1, y0 + h] };
+        let line = |x0: f32, y0: f32, x1: f32, h: f32, text: &str| Line { text: text.to_string(), rect: [x0, y0, x1, y0 + h], font_start: 0, font_end: 0 };
         let mut lines = Vec::new();
         // Caption spanning columns 1-2 at the top, beside column 3's full-height text.
         lines.push(line(35.6, 300.2, 353.2, 8.2, "caption"));
@@ -1544,13 +1562,50 @@ mod tests {
 
     #[test]
     fn a_rotated_credit_does_not_swallow_a_body_line() {
-        let credit = Line { text: "Foto: DER SPIEGEL".to_string(), rect: [40.0, 100.0, 44.5, 206.0] };
-        let body = Line { text: "Ziel: sie dazu zu bringen".to_string(), rect: [52.0, 104.0, 200.0, 113.0] };
+        let credit = Line { text: "Foto: DER SPIEGEL".to_string(), rect: [40.0, 100.0, 44.5, 206.0], font_start: 0, font_end: 0 };
+        let body = Line { text: "Ziel: sie dazu zu bringen".to_string(), rect: [52.0, 104.0, 200.0, 113.0], font_start: 0, font_end: 0 };
         assert!(is_rotated(&credit));
         assert!(!is_rotated(&body));
         // Even if the drop did not happen, the same-visual-line rule must not merge the strip
         // beside a body line into it.
         assert!(starts_new_paragraph(&[credit], &body, 2.0));
+    }
+
+    #[test]
+    fn a_line_ending_on_a_sentence_stopper_closes_the_paragraph() {
+        // The interview on page 110: the question and the answer are set as plain consecutive
+        // lines (same size, same left edge, normal leading), but the question's last line ends
+        // on "?" and the answer's on ".", so each is a paragraph of its own. The run-in label
+        // ("Fian:", "SPIEGEL:") is set bold, so the font changes at the turn boundary.
+        const REGULAR: u128 = 1;
+        const BOLD: u128 = 2;
+        let line = |y0: f32, text: &str| Line { text: text.to_string(), rect: [35.5, y0, 270.0, y0 + 14.5], font_start: REGULAR, font_end: REGULAR };
+        let bold_start = |y0: f32, text: &str| Line { text: text.to_string(), rect: [35.5, y0, 270.0, y0 + 14.5], font_start: BOLD, font_end: REGULAR };
+        let question = vec![
+            bold_start(358.2, "SPIEGEL: Herr Fian, was hat Sie an unserem "),
+            line(375.7, "Artikel gestört?"),
+        ];
+        let answer = bold_start(393.2, "Fian: Die herausragende Leistung Habecks, ");
+        assert!(starts_new_paragraph(&question, &answer, 3.0));
+        let answer_end = line(480.7, "lich machende Narrativ Söders.");
+        let next_question = bold_start(498.2, "SPIEGEL: Mit der Einschätzung zielten wir ");
+        assert!(starts_new_paragraph(&[answer.clone(), answer_end.clone()], &next_question, 3.0));
+        // A line that does not end on a stopper keeps the paragraph together.
+        let wrapped = line(410.7, "sein Energiekrisenmanagement, blieb ");
+        assert!(!starts_new_paragraph(&[answer], &wrapped, 3.0));
+        // A line-end full stop in the same font does not close the paragraph: a body paragraph
+        // of several sentences stays one block.
+        let sentence_end = line(320.0, "Der erste Satz endet hier.");
+        let next_sentence = line(337.5, "Der zweite Satz folgt.");
+        assert!(!starts_new_paragraph(&[sentence_end], &next_sentence, 3.0));
+        // The re-merge of band-split blocks must not glue the two turns back together.
+        let columns = [[35.5, 263.3]];
+        let mut page = vec![
+            Paragraph { text: "SPIEGEL: Herr Fian, was hat Sie an unserem Artikel gestört?".to_string(), rect: [35.5, 358.2, 284.4, 390.2], size: 9.2, line_spacing: 1.14, lines: question, kind: Kind::Body },
+            Paragraph { text: "Fian: Die herausragende Leistung Habecks, sein Energiekrisenmanagement, blieb unerwähnt.".to_string(), rect: [35.5, 393.2, 278.3, 460.2], size: 9.2, line_spacing: 1.14, lines: vec![bold_start(393.2, "Fian: Die herausragende Leistung Habecks, "), line(410.7, "sein Energiekrisenmanagement, blieb "), line(428.2, "unerwähnt.")], kind: Kind::Body },
+        ];
+        merge_split_paragraphs(&mut page, &columns, 3.0);
+        assert_eq!(page.len(), 2);
     }
 }
 

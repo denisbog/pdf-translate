@@ -23,6 +23,9 @@ pub struct TextGlyph {
     pub text: String,
     /// Box in page view space (points, y down): [x0, y0, x1, y1].
     pub rect: [f32; 4],
+    /// Cache key of the glyph's font, so a change of font (weight, family) can be told apart;
+    /// 0 for Type3 glyphs, which expose no font identity.
+    pub font: u128,
 }
 
 /// The text of one page, in content order, with line structure.
@@ -115,7 +118,11 @@ impl<'a> Device<'a> for TextDevice {
         }
         // A glyph whose Unicode is several characters (a ligature such as "ffi") stays one glyph
         // with its own box: the PDF gives no position for the characters inside it.
-        self.glyphs[dir].push(TextGlyph { text, rect: [b.x0 as f32, b.y0 as f32, b.x1 as f32, b.y1 as f32] });
+        let font = match glyph {
+            Glyph::Outline(g) => g.font_cache_key(),
+            Glyph::Type3(_) => 0,
+        };
+        self.glyphs[dir].push(TextGlyph { text, rect: [b.x0 as f32, b.y0 as f32, b.x1 as f32, b.y1 as f32], font });
     }
     fn draw_image(&mut self, _: Image<'a, '_>, _: Affine) {}
     fn pop_clip_path(&mut self) {}
